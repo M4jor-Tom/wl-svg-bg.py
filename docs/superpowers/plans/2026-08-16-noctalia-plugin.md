@@ -33,8 +33,9 @@ Every task's requirements implicitly include this section.
 | `noctalia-plugin/wl-svg-bg/translations/en.json` | labels for the `svg` setting (`label_key` is mandatory) | 2 |
 | `noctalia-plugin/wl-svg-bg/service.luau` | claim/release outputs; drive the systemd unit | 3 |
 | `noctalia-plugin/tests/test_service.lua` | stub-host unit tests for `service.luau` | 3 |
-| `flake.nix` | adds `packages.noctalia-plugin`, `homeModules.default`, `checks` | 2, 4 |
-| `home-module.nix` | the systemd unit + noctalia plugin wiring | 4 |
+| `flake.nix` | adds `packages.noctalia-plugin`, `homeModules.{default,noctalia}`, `checks` | 2, 4 |
+| `home-module.nix` | the systemd unit only — no noctalia references | 4 |
+| `noctalia-module.nix` | imports the above, adds the noctalia plugin registration | 4 |
 | `CLAUDE.md` | document the plugin half | 5 |
 | `/home/Interlock/modules/pc/animated-wallpaper.nix` | collapse to import + enable | 6 |
 
@@ -648,6 +649,10 @@ let
   cfg = config.programs.wl-svg-bg;
 in
 {
+  # Guard against being imported into a NixOS module set, where
+  # systemd.user.services.<name>.Service is a different shape entirely.
+  _class = "homeManager";
+
   options.programs.wl-svg-bg = {
     enable = lib.mkEnableOption "the wl-svg-bg animated SVG wallpaper";
 
@@ -724,6 +729,8 @@ let
   plugin = self.packages.${pkgs.stdenv.hostPlatform.system}.noctalia-plugin;
 in
 {
+  _class = "homeManager";
+
   imports = [ (import ./home-module.nix { inherit self; }) ];
 
   config = {
@@ -734,9 +741,15 @@ in
     programs.wl-svg-bg.pluginManagesLifecycle = true;
 
     programs.noctalia.settings.plugins = lib.mkIf cfg.enable {
+      # `source`, SINGULAR — it is a TOML array-of-tables key, read as
+      # `(*pluginsTbl)["source"]` at config_validate.cpp:739. The C++ struct
+      # field is named `sources`, which is NOT the config key: writing `sources`
+      # here validates with only a warning and is then ignored, so the plugin
+      # never loads and nothing starts the unit. Do not "correct" this to plural.
+      #
       # Declaring any source drops noctalia's built-in defaults
       # (config_validate.cpp:741), so re-assert them alongside ours.
-      sources = [
+      source = [
         { kind = "git"; name = "official"; location = "https://github.com/noctalia-dev/official-plugins"; }
         { kind = "git"; name = "community"; location = "https://github.com/noctalia-dev/community-plugins"; }
         { kind = "path"; name = "wl-svg-bg"; location = "${plugin}"; }
@@ -801,16 +814,35 @@ Add to the flake's returned attrset, alongside `packages`:
             {
               execStart = unit.Service.ExecStart;
               install = builtins.toJSON (unit.Install or { });
+              # These two are a cross-component contract with the already-shipped
+              # noctalia-plugin/wl-svg-bg/service.luau, which writes
+              # ~/.local/state/wl-svg-bg/env containing WL_SVG_BG_SVG=<path>.
+              # Nothing else guards them, and a silent drift here means the
+              # settings picker appears to work while changing nothing.
+              envFile = unit.Service.EnvironmentFile;
+              environment = builtins.toJSON unit.Service.Environment;
             }
             ''
               echo "ExecStart=$execStart"
               echo "Install=$install"
+              echo "EnvironmentFile=$envFile"
+              echo "Environment=$environment"
               case "$execStart" in
                 *--svg*) ;;
                 *) echo "ExecStart is missing --svg"; exit 1 ;;
               esac
+              case "$execStart" in
+                *'${WL_SVG_BG_SVG}'*) ;;
+                *) echo "ExecStart must expand \''${WL_SVG_BG_SVG}"; exit 1 ;;
+              esac
+              [ "$envFile" = "-%h/.local/state/wl-svg-bg/env" ] || {
+                echo "EnvironmentFile must match the path service.luau writes"; exit 1; }
+              case "$environment" in
+                *WL_SVG_BG_SVG=*) ;;
+                *) echo "Environment must seed WL_SVG_BG_SVG as the fallback"; exit 1 ;;
+              esac
               case "$install" in
-                *graphical-session.target*) ;;
+                *WantedBy*graphical-session.target*) ;;
                 *) echo "Install.WantedBy must be present without the noctalia module"; exit 1 ;;
               esac
               touch $out
@@ -844,26 +876,40 @@ Add to the flake's returned attrset, alongside `packages`:
           pkgs.runCommand "check-noctalia-module"
             {
               enabled = builtins.toJSON plugins.enabled;
-              sources = builtins.toJSON (map (s: s.name) plugins.sources);
+              # Serialise the WHOLE source list, not just names: `location` is the
+              # only reason a kind="path" source exists, and mapping to names left
+              # it unevaluated so the plugin derivation was never even built.
+              source = builtins.toJSON plugins.source;
               install = builtins.toJSON (unit.Install or { });
+              # A positive assertion, so this check cannot pass merely because
+              # `unit` was malformed and `Install or {}` fell through to default.
+              execStart = unit.Service.ExecStart;
             }
             ''
               echo "enabled=$enabled"
-              echo "sources=$sources"
+              echo "source=$source"
               echo "install=$install"
               case "$enabled" in
                 *theta/wl-svg-bg*) ;;
                 *) echo "plugin id not enabled"; exit 1 ;;
               esac
               for want in official community wl-svg-bg; do
-                case "$sources" in
-                  *"$want"*) ;;
+                case "$source" in
+                  *"\"$want\""*) ;;
                   *) echo "plugin source '$want' missing"; exit 1 ;;
                 esac
               done
+              case "$source" in
+                *wl-svg-bg-noctalia-plugin*) ;;
+                *) echo "path source location does not point at the plugin derivation"; exit 1 ;;
+              esac
               case "$install" in
                 *WantedBy*) echo "Install.WantedBy must be absent when the plugin owns the lifecycle"; exit 1 ;;
                 *) ;;
+              esac
+              case "$execStart" in
+                *--svg*) ;;
+                *) echo "unit is malformed: ExecStart missing --svg"; exit 1 ;;
               esac
               touch $out
             '';
