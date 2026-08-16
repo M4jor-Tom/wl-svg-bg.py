@@ -57,27 +57,24 @@
         }
       );
 
-      homeModules.default = import ./home-module.nix { inherit self; };
+      homeModules = {
+        default = import ./home-module.nix { inherit self; };
+        noctalia = import ./noctalia-module.nix { inherit self; };
+      };
 
       checks = forAll (pkgs: {
+        # The unit module alone, with noctalia nowhere in sight.
         home-module =
           let
             evaluated = pkgs.lib.evalModules {
               modules = [
-                # Stubs for the home-manager options the module writes into.
                 { options.systemd = pkgs.lib.mkOption { type = pkgs.lib.types.attrs; default = { }; }; }
                 {
                   options.wayland.systemd.target =
                     pkgs.lib.mkOption { type = pkgs.lib.types.str; default = "graphical-session.target"; };
                 }
                 (import ./home-module.nix { inherit self; })
-                {
-                  programs.wl-svg-bg = {
-                    enable = true;
-                    svg = "/tmp/wall.svg";
-                    noctalia = false;
-                  };
-                }
+                { programs.wl-svg-bg = { enable = true; svg = "/tmp/wall.svg"; }; }
               ];
               # `lib` is passed explicitly: plain `lib.evalModules` does not
               # inject it the way NixOS's own evalModules call does.
@@ -86,16 +83,82 @@
                 lib = pkgs.lib;
               };
             };
-            execStart = evaluated.config.systemd.user.services.wl-svg-bg.Service.ExecStart;
+            unit = evaluated.config.systemd.user.services.wl-svg-bg;
           in
-          pkgs.runCommand "check-home-module" { inherit execStart; } ''
-            echo "ExecStart=$execStart"
-            case "$execStart" in
-              *--svg*) ;;
-              *) echo "ExecStart is missing --svg"; exit 1 ;;
-            esac
-            touch $out
-          '';
+          pkgs.runCommand "check-home-module"
+            {
+              execStart = unit.Service.ExecStart;
+              install = builtins.toJSON (unit.Install or { });
+            }
+            ''
+              echo "ExecStart=$execStart"
+              echo "Install=$install"
+              case "$execStart" in
+                *--svg*) ;;
+                *) echo "ExecStart is missing --svg"; exit 1 ;;
+              esac
+              case "$install" in
+                *graphical-session.target*) ;;
+                *) echo "Install.WantedBy must be present without the noctalia module"; exit 1 ;;
+              esac
+              touch $out
+            '';
+
+        # The noctalia module: registers the plugin AND suppresses Install.
+        # This is the path that previously hit infinite recursion, so this check
+        # exists specifically so that regression cannot return silently.
+        noctalia-module =
+          let
+            evaluated = pkgs.lib.evalModules {
+              modules = [
+                { options.systemd = pkgs.lib.mkOption { type = pkgs.lib.types.attrs; default = { }; }; }
+                {
+                  options.wayland.systemd.target =
+                    pkgs.lib.mkOption { type = pkgs.lib.types.str; default = "graphical-session.target"; };
+                }
+                # Stands in for noctalia's own home-manager module. attrsOf-anything
+                # (not plain attrs, cf. the systemd stub above) because this module
+                # nests an `mkIf` below this option's prefix (settings.plugins) and
+                # only attrsOf-anything's merge discharges mkIf wrappers found deeper
+                # than the option's own leaf.
+                { options.programs.noctalia = pkgs.lib.mkOption { type = pkgs.lib.types.attrsOf pkgs.lib.types.anything; default = { }; }; }
+                (import ./noctalia-module.nix { inherit self; })
+                { programs.wl-svg-bg = { enable = true; svg = "/tmp/wall.svg"; }; }
+              ];
+              specialArgs = {
+                inherit pkgs;
+                lib = pkgs.lib;
+              };
+            };
+            plugins = evaluated.config.programs.noctalia.settings.plugins;
+            unit = evaluated.config.systemd.user.services.wl-svg-bg;
+          in
+          pkgs.runCommand "check-noctalia-module"
+            {
+              enabled = builtins.toJSON plugins.enabled;
+              sources = builtins.toJSON (map (s: s.name) plugins.sources);
+              install = builtins.toJSON (unit.Install or { });
+            }
+            ''
+              echo "enabled=$enabled"
+              echo "sources=$sources"
+              echo "install=$install"
+              case "$enabled" in
+                *theta/wl-svg-bg*) ;;
+                *) echo "plugin id not enabled"; exit 1 ;;
+              esac
+              for want in official community wl-svg-bg; do
+                case "$sources" in
+                  *"$want"*) ;;
+                  *) echo "plugin source '$want' missing"; exit 1 ;;
+                esac
+              done
+              case "$install" in
+                *WantedBy*) echo "Install.WantedBy must be absent when the plugin owns the lifecycle"; exit 1 ;;
+                *) ;;
+              esac
+              touch $out
+            '';
       });
     };
 }
