@@ -6,6 +6,10 @@ let
   cfg = config.programs.wl-svg-bg;
 in
 {
+  # Guard against being imported into a NixOS module set, where
+  # systemd.user.services.<name>.Service is a different shape entirely.
+  _class = "homeManager";
+
   options.programs.wl-svg-bg = {
     enable = lib.mkEnableOption "the wl-svg-bg animated SVG wallpaper";
 

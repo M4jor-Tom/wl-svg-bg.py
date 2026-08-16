@@ -11,6 +11,8 @@ let
   plugin = self.packages.${pkgs.stdenv.hostPlatform.system}.noctalia-plugin;
 in
 {
+  _class = "homeManager";
+
   imports = [ (import ./home-module.nix { inherit self; }) ];
 
   config = {
@@ -21,9 +23,15 @@ in
     programs.wl-svg-bg.pluginManagesLifecycle = true;
 
     programs.noctalia.settings.plugins = lib.mkIf cfg.enable {
+      # `source`, SINGULAR — it is a TOML array-of-tables key, read as
+      # `(*pluginsTbl)["source"]` at config_validate.cpp:739. The C++ struct
+      # field is named `sources`, which is NOT the config key: writing `sources`
+      # here validates with only a warning and is then ignored, so the plugin
+      # never loads and nothing starts the unit. Do not "correct" this to plural.
+      #
       # Declaring any source drops noctalia's built-in defaults
       # (config_validate.cpp:741), so re-assert them alongside ours.
-      sources = [
+      source = [
         { kind = "git"; name = "official"; location = "https://github.com/noctalia-dev/official-plugins"; }
         { kind = "git"; name = "community"; location = "https://github.com/noctalia-dev/community-plugins"; }
         { kind = "path"; name = "wl-svg-bg"; location = "${plugin}"; }
