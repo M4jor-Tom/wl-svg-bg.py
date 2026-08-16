@@ -46,9 +46,13 @@
             '';
             meta.mainProgram = "wl-svg-bg";
           };
+          noctalia-plugin = pkgs.runCommand "wl-svg-bg-noctalia-plugin" { } ''
+            mkdir -p $out
+            cp -r ${./noctalia-plugin/wl-svg-bg} $out/wl-svg-bg
+          '';
         in
         {
-          inherit wl-svg-bg;
+          inherit wl-svg-bg noctalia-plugin;
           default = wl-svg-bg;
         }
       );

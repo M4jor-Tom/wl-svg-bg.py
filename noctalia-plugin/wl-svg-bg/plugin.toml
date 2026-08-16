@@ -1,0 +1,20 @@
+id = "theta/wl-svg-bg"
+name = "Animated SVG Wallpaper"
+version = "0.1.0"
+author = "theta"
+license = "MIT"
+description = "Renders a live CSS-animated SVG as the wallpaper via wl-svg-bg (WebKitGTK on a layer-shell surface), and yields noctalia's Background surface on the outputs it owns."
+plugin_api = 17
+tags = ["wallpaper"]
+
+[[service]]
+id = "takeover"
+entry = "service.luau"
+
+[[setting]]
+key = "svg"
+type = "file"
+label_key = "settings.svg.label"
+description_key = "settings.svg.description"
+extensions = ["svg"]
+default = ""
