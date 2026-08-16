@@ -995,7 +995,7 @@ Add under the existing fenced command block:
 
 ```sh
 nix build .#noctalia-plugin        # the noctalia plugin directory
-nix flake check                    # evaluates the home-manager module
+nix flake check                    # evaluates both home-manager modules
 ./result/bin/wl-svg-bg --self-check
 nix shell nixpkgs#lua5_1 -c lua noctalia-plugin/tests/test_service.lua
 ```
@@ -1012,12 +1012,31 @@ renderer owns, and drives the `wl-svg-bg.service` user unit that
 `homeModules.default` declares. The renderer itself stays noctalia-agnostic —
 `wallpaper.py` never learns noctalia exists, and `--svg` keeps working standalone.
 
-**Two traps worth not rediscovering.** noctalia's externally-managed set is
-runtime-only and clears on restart, so the service re-claims from its script body
-rather than from `onEnable` (which fires only on explicit enable). And side
-effects issued from `onExit` are silently discarded by the host, so
-`setWallpaperEnabled` cannot release outputs there — clearing the plugin's `svg`
-setting is the supported off-switch. See the spec for the source references.
+**Two home-manager modules, deliberately.** `homeModules.default` declares only
+the unit. `homeModules.noctalia` imports it and adds the plugin registration.
+They are split because one module cannot conditionally shape
+`programs.noctalia.*` from a boolean living at `programs.wl-svg-bg.*`:
+`optionalAttrs` must force the condition to know whether the `programs` key
+exists, but that condition is part of the value being computed — infinite
+recursion for any value — while `mkIf` registers a definition against
+`programs.noctalia` even when false, erroring for anyone without noctalia.
+**Do not re-merge them.**
+
+**Four traps worth not rediscovering.**
+1. noctalia's externally-managed set is runtime-only and clears on restart, so
+   the service re-claims from its script body rather than from `onEnable` (which
+   fires only on explicit enable).
+2. Side effects issued from `onExit` are silently discarded by the host, so
+   `setWallpaperEnabled` cannot release outputs there — clearing the plugin's
+   `svg` setting is the supported off-switch.
+3. The plugin-source config key is **`plugins.source`, singular**
+   (`config_validate.cpp:739`). `sources` is the C++ struct field name, not the
+   TOML key; writing it validates with only a warning and is then ignored, so
+   nothing loads and nothing starts.
+4. Declaring any source drops noctalia's built-in `official`/`community`
+   defaults, so `noctalia-module.nix` re-asserts them.
+
+See the spec for the source references.
 ```
 
 - [ ] **Step 3: Verify the documented commands actually run**
