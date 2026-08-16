@@ -1093,6 +1093,21 @@ user before running it.** Everything before this point is self-contained in
 - Consumes: `homeModules.default` and its `programs.wl-svg-bg.{enable, svg}` options from Task 4.
 - Produces: nothing.
 
+- [ ] **Step 0: Branch in the interlock repo**
+
+`/home/Interlock` is a **separate git repository**, currently checked out on
+`feature/openkj` — one commit of unrelated work ahead of `main`. Do not commit
+onto it. Branch from `main` so this change is independent:
+
+```sh
+cd /home/Interlock
+git status --short          # expect clean
+git checkout -b feature/wl-svg-bg-plugin main
+```
+
+If the tree is not clean, stop and report `BLOCKED` — do not stash or discard
+someone else's work.
+
 - [ ] **Step 1: Record the current plugin list**
 
 ```sh
@@ -1185,9 +1200,17 @@ local checkout to evaluate now:
 ```sh
 cd /etc/nixos
 nix eval --raw \
+  --override-input interlock /home/Interlock \
   --override-input interlock/wl-svg-bg /home/theta/repos/wl-svg-bg \
   ".#nixosConfigurations.Tau.config.home-manager.users.theta.systemd.user.services.wl-svg-bg.Service.ExecStart"
 ```
+
+**Two overrides, both needed.** `/etc/nixos` pins interlock by revision in its
+`flake.lock`, so without the first override you evaluate the *old* interlock
+without your edit. The second points interlock's own `wl-svg-bg` input (normally
+`github:M4jor-Tom/wl-svg-bg.py`) at this working tree. If the nested override
+form does not resolve, report the exact error and the invocation that did work —
+do not silently drop an override and call the check passed.
 Expected: a store path ending in `/bin/wl-svg-bg --svg ${WL_SVG_BG_SVG}`.
 
 This is an evaluation-only check. **Do not run `nixos-rebuild switch`** — that
@@ -1201,11 +1224,12 @@ This is the trap from the spec: cross-module merging of
 ```sh
 cd /etc/nixos
 nix eval --json \
+  --override-input interlock /home/Interlock \
   --override-input interlock/wl-svg-bg /home/theta/repos/wl-svg-bg \
   ".#nixosConfigurations.Tau.config.home-manager.users.theta.programs.noctalia.settings.plugins"
 ```
 
-Expected: `enabled` holds all four pre-existing ids (`noctalia/translator`,
+Note the key to inspect is `source` (singular), not `sources`.\n\nExpected: `enabled` holds all four pre-existing ids (`noctalia/translator`,
 `alexander/game-launcher`, `noctalia/screen_recorder`, `nightwatch75/file-search`)
 **plus** `theta/wl-svg-bg`; `sources` holds three entries (`official`,
 `community`, `wl-svg-bg`).
