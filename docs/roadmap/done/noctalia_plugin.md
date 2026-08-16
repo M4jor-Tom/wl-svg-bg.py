@@ -1,6 +1,6 @@
 # Planned: make `wl-svg-bg` a noctalia plugin
 
-**Status:** planned — handoff for a fresh agent.
+**Status:** done — 2026-08-16.
 
 > **Superseded.** All four open questions are resolved in
 > `docs/superpowers/specs/2026-08-16-noctalia-plugin-design.md`, which is the

@@ -153,6 +153,12 @@
               };
             };
             plugins = evaluated.config.programs.noctalia.settings.plugins;
+            # `plugin_settings` is where the `svg` seed (finding 1) lives:
+            # without it, the plugin's empty `default = ""` means the unit
+            # never starts on first boot. Assert it landed, not just that the
+            # module evaluated.
+            seededSvg =
+              evaluated.config.programs.noctalia.settings.plugin_settings."theta/wl-svg-bg".svg or "";
             unit = evaluated.config.systemd.user.services.wl-svg-bg;
           in
           pkgs.runCommand "check-noctalia-module"
@@ -163,6 +169,7 @@
               # it unevaluated so the plugin derivation was never even built.
               source = builtins.toJSON plugins.source;
               install = builtins.toJSON (unit.Install or { });
+              inherit seededSvg;
               # A positive assertion, so this check cannot pass merely because
               # `unit` was malformed and `Install or {}` fell through to default.
               execStart = unit.Service.ExecStart;
@@ -171,6 +178,9 @@
               echo "enabled=$enabled"
               echo "source=$source"
               echo "install=$install"
+              echo "seededSvg=$seededSvg"
+              [ -n "$seededSvg" ] || {
+                echo "plugin_settings.\"theta/wl-svg-bg\".svg must be seeded and non-empty"; exit 1; }
               case "$enabled" in
                 *theta/wl-svg-bg*) ;;
                 *) echo "plugin id not enabled"; exit 1 ;;
