@@ -15,36 +15,6 @@ local TITLE = "Animated SVG wallpaper"
 -- which is why the script body re-claims rather than relying on onEnable.
 local owned = {}
 
--- `detached` runs without a result callback, for use during teardown: onExit
--- side effects are discarded, but runAsync spawns immediately.
-local function systemctl(verb, detached)
-    local command = "systemctl --user " .. verb .. " " .. UNIT
-    if detached then
-        noctalia.runAsync(command)
-        return
-    end
-    if not noctalia.commandExists("systemctl") then
-        noctalia.notifyError(TITLE, "systemctl not found; cannot manage " .. UNIT)
-        return
-    end
-    noctalia.runAsync(command, function(result)
-        if result.exitCode ~= 0 then
-            noctalia.notifyError(TITLE, "systemctl " .. verb .. " failed ("
-                .. tostring(result.exitCode) .. "): " .. tostring(result.stderr))
-        end
-    end)
-end
-
--- Publish the chosen SVG where the unit's EnvironmentFile picks it up.
-local function writeEnv(svg)
-    noctalia.mkdirAll(ENV_DIR)
-    local ok, err = noctalia.writeFile(ENV_FILE, "WL_SVG_BG_SVG=" .. svg .. "\n")
-    if not ok then
-        noctalia.notifyError(TITLE, "Cannot write " .. ENV_FILE .. ": " .. tostring(err))
-    end
-    return ok
-end
-
 local function claimOutputs()
     for _, output in ipairs(noctalia.outputs()) do
         if not owned[output.name] then
@@ -61,10 +31,72 @@ local function releaseOutputs()
     owned = {}
 end
 
--- `verb` is "start" where the renderer may already be running (noctalia launch,
--- explicit enable) and "restart" when the SVG changed. Clearing the SVG is the
--- supported off-switch: it releases the outputs and stops the renderer.
-local function activate(verb)
+-- `detached` runs without a result callback, for use during teardown: onExit
+-- side effects are discarded, but runAsync spawns immediately.
+--
+-- Anything other than a successful "stop" hands the outputs back. The outputs
+-- are claimed before the unit is asked to run, so a start that fails — deleted
+-- SVG, or the plugin enabled from noctalia's browser on a machine whose
+-- home-manager config never declared the unit — would otherwise leave noctalia's
+-- Background surface torn down with nothing drawing in its place: bare
+-- compositor, forever. Failing to a static wallpaper beats failing to black.
+-- A failed "stop" is not a reason to re-claim.
+local function systemctl(verb, detached)
+    local command = "systemctl --user " .. verb .. " " .. UNIT
+    if detached then
+        noctalia.runAsync(command)
+        return
+    end
+    if not noctalia.commandExists("systemctl") then
+        noctalia.notifyError(TITLE, "systemctl not found; cannot manage " .. UNIT)
+        if verb ~= "stop" then
+            releaseOutputs()
+        end
+        return
+    end
+    noctalia.runAsync(command, function(result)
+        if result.exitCode == 0 then
+            return
+        end
+        noctalia.notifyError(TITLE, "systemctl " .. verb .. " failed ("
+            .. tostring(result.exitCode) .. "): " .. tostring(result.stderr))
+        if verb ~= "stop" then
+            releaseOutputs()
+        end
+    end)
+end
+
+-- Publish the chosen SVG where the unit's EnvironmentFile picks it up, and
+-- report whether that changed anything.
+--
+-- The comparison is what makes a declarative SVG change take effect without a
+-- relogin. EnvironmentFile always beats Environment, so once this file exists
+-- the unit's declarative `Environment=` is shadowed for good; a rebuild that
+-- changes the SVG restarts noctalia and the renderer in unspecified order, and
+-- if the renderer goes first it re-reads the *old* file. Only a restart fixes
+-- that, and only a restart when the content actually differs keeps a plain
+-- noctalia restart from reloading the wallpaper — the property systemd was
+-- chosen for over runStream.
+--
+-- A missing or unreadable file is not a differing file: on first boot nothing is
+-- running yet, and `start` is what is wanted.
+local function writeEnv(svg)
+    local body = "WL_SVG_BG_SVG=" .. svg .. "\n"
+    local previous = noctalia.readFile(ENV_FILE)
+    local changed = type(previous) == "string" and previous ~= "" and previous ~= body
+
+    noctalia.mkdirAll(ENV_DIR)
+    local ok, err = noctalia.writeFile(ENV_FILE, body)
+    if not ok then
+        noctalia.notifyError(TITLE, "Cannot write " .. ENV_FILE .. ": " .. tostring(err))
+        return false
+    end
+    return true, changed
+end
+
+-- Clearing the SVG is the supported off-switch: it releases the outputs and
+-- stops the renderer.
+local function activate()
     local svg = noctalia.getConfig("svg")
     if svg == nil or svg == "" then
         if next(owned) ~= nil then
@@ -75,27 +107,35 @@ local function activate(verb)
         end
         return
     end
-    if not writeEnv(svg) then
+    local ok, changed = writeEnv(svg)
+    if not ok then
         return
     end
     claimOutputs()
-    systemctl(verb)
+    systemctl(changed and "restart" or "start")
 end
 
-activate("start")
+activate()
 
 function onEnable()
-    activate("start")
+    activate()
 end
 
 function onOutputsChanged()
-    if next(owned) ~= nil then
+    -- Keyed on the SVG, not on `owned`. An empty `owned` is also what a load with
+    -- every output asleep looks like — lid shut on an external-only setup, or
+    -- noctalia restarting mid-reconfiguration — and gating on it there would
+    -- disarm this hook for the session: the renderer self-heals via its own
+    -- hotplug resync while noctalia never yields, which is the two-surface
+    -- overlap this plugin exists to remove.
+    local svg = noctalia.getConfig("svg")
+    if svg ~= nil and svg ~= "" then
         claimOutputs()
     end
 end
 
 function onConfigChanged()
-    activate("restart")
+    activate()
 end
 
 function onExit(_, reason)
