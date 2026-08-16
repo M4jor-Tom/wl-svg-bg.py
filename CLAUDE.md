@@ -9,17 +9,19 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```sh
 nix build                                 # default package = wl-svg-bg
 nix run . -- --svg /path/to/wall.svg      # or: ./result/bin/wl-svg-bg --svg …
-nix build .#noctalia-plugin               # the noctalia plugin directory
+nix build .#noctalia-plugin --no-link     # the noctalia plugin directory
 nix flake check                           # evaluates both home-manager modules
-./result/bin/wl-svg-bg --self-check
+nix build && ./result/bin/wl-svg-bg --self-check
 nix shell nixpkgs#lua5_1 -c lua noctalia-plugin/tests/test_service.lua
 ```
 
-Must run **inside a running wlr-layer-shell Wayland session** (niri, sway, Hyprland, …). There is no test suite (it's GUI + layer-shell); verify by running it and confirming stderr shows **no** `layer surface` / `not a layer` warnings and the SVG fills the background rather than opening as a window.
+`--no-link` on the plugin build matters: without it, `nix build .#noctalia-plugin` repoints `./result` at the plugin directory, which has no `bin/`, and the `--self-check` line below then fails with a confusing "No such file".
+
+The renderer must run **inside a running wlr-layer-shell Wayland session** (niri, sway, Hyprland, …); the build, `nix flake check`, `--self-check` and the Lua test above all run anywhere. There is no test suite (it's GUI + layer-shell); verify by running it and confirming stderr shows **no** `layer surface` / `not a layer` warnings and the SVG fills the background rather than opening as a window.
 
 ## Architecture
 
-`wallpaper.py` is the whole program; `flake.nix` packages it. For each connected monitor it creates a `Gtk.ApplicationWindow`, places it on the **BACKGROUND** layer via `gtk4-layer-shell` (all four edges anchored, `exclusive_zone = -1`, keyboard `NONE`), and fills it with a `WebKit.WebView`. The SVG is loaded through a tiny full-viewport HTML wrapper (`object-fit: cover`) so any resolution/aspect fills without letterboxing; `--svg` is validated before launch.
+`wallpaper.py` is the renderer and the only part that draws; `flake.nix` packages it alongside the noctalia plugin (`packages.noctalia-plugin`) and the two home-manager modules described below. For each connected monitor it creates a `Gtk.ApplicationWindow`, places it on the **BACKGROUND** layer via `gtk4-layer-shell` (all four edges anchored, `exclusive_zone = -1`, keyboard `NONE`), and fills it with a `WebKit.WebView`. The SVG is loaded through a tiny full-viewport HTML wrapper (`object-fit: cover`) so any resolution/aspect fills without letterboxing; `--svg` is validated before launch.
 
 **The load-order gotcha (already fixed — do not remove).** `gtk4-layer-shell` must be loaded *before* `libwayland-client`, or it can't intercept the Wayland connection and GTK silently falls back to a **normal toplevel window** instead of a background surface. PyGObject imports `Gtk` (which pulls in libwayland) before `Gtk4LayerShell`, so the fix lives in `flake.nix`'s `preFixup`, which injects `LD_PRELOAD=…/libgtk4-layer-shell.so` into the wrapper. **If the wallpaper ever opens as a floating window, this preload is the first suspect** — run the binary and look for `Failed to initialize layer surface … linked after libwayland`.
 
