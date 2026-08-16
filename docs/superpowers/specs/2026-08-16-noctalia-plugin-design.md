@@ -79,8 +79,31 @@ Registered flat under `noctalia.*` (`src/scripting/luau_host.cpp:1585-1640`):
 | `noctalia.writeFile(path, data)` / `mkdirAll(path)` | `(ok, err)`; **unsandboxed** — `luau_host.cpp:820` states "No sandbox — the trust model allows any path" |
 | `noctalia.expandPath`, `notifyError`, `log` | as named |
 
-`runAsync` gives no PID and no kill API — this is why lifecycle is delegated to
-systemd rather than managed in Luau.
+`runAsync` gives no PID and no kill API.
+
+### `runStream` supervision — considered and rejected
+
+`noctalia.runStream(cmd, cb)` **does** give plugin-scoped process supervision, and
+the rejection below is a trade-off call, not a capability gap. Do not re-litigate
+it without new information.
+
+`luau_host.h:101-104`: *"Cancellable: every active stream's process is terminated
+when the host is destroyed (reload / runtime stop), so editing the script or
+removing the widget kills the subprocess instead of leaking it."* Traced and
+confirmed to be a real kill: `stopAllStreams()` (`luau_host.cpp:2186`) sets a
+cancel flag → `process.cpp:458` → `terminateAndWait(pid, …)`, polled every 250 ms.
+
+Rejected for two reasons:
+
+1. **VM teardown includes every noctalia restart.** noctalia's own home-module
+   sets `X-Restart-Triggers` on `config.toml` (`nix/home-module.nix:98-102`), so
+   *every* NixOS config rebuild restarts noctalia. Under `runStream` that kills
+   and respawns WebKit — a visible wallpaper reload on every rebuild. Under
+   systemd the renderer is untouched.
+2. **`runStream` children are not detached.** A hard noctalia kill orphans the
+   renderer, and the next start spawns a second one on top of it.
+
+Hence lifecycle is delegated to a systemd user unit.
 
 ### Service entry lifecycle
 
@@ -132,10 +155,21 @@ Three units with one purpose each.
 |---|---|---|
 | `wallpaper.py` | drawing SVG surfaces, one per connected output | GTK / WebKit / layer-shell only — **no noctalia awareness** |
 | `noctalia-plugin/wl-svg-bg/` (new) | telling noctalia to yield outputs; driving the systemd unit | noctalia Luau API, `systemctl` |
-| interlock `animated-wallpaper.nix` (rework) | the systemd user unit; declaring the plugin source and enabling it | both |
+| `homeModules.default` (new, this repo) | the systemd user unit; declaring the plugin source and enabling it | both |
+| interlock `animated-wallpaper.nix` (rework) | choosing the SVG; turning it on | only the module above |
 
 The renderer never learns noctalia exists; the plugin never draws. That boundary
 is what keeps constraint 1 satisfiable.
+
+**Why the unit references `wallpaper.py` at all, and why that is not interlock's
+business.** A sandboxed Luau plugin cannot contain WebKit, and noctalia's plugin
+system distributes Luau scripts and assets — not binaries with GTK/WebKit runtime
+closures. So *something* must `exec` the renderer; that dependency is
+unavoidable. What is avoidable is interlock knowing about it. The launch
+mechanism therefore lives in a home-manager module exported by **this** repo —
+the repo that owns the renderer owns how it is launched — and interlock imports
+it. This is the correct dependency direction and it keeps the unit and the plugin
+version-locked to one flake.
 
 Data flow when the user picks an SVG in noctalia Settings:
 
@@ -186,7 +220,8 @@ noctalia-plugin/wl-svg-bg/
 
 New flake output `packages.noctalia-plugin`: a `runCommand` copying that tree so
 `$out/wl-svg-bg/plugin.toml` exists — exactly the layout a `kind = "path"` source
-expects. `packages.default` stays `wl-svg-bg`.
+expects. `packages.default` stays `wl-svg-bg`, and `homeModules.default` (Phase 3)
+is the third new output.
 
 ### `plugin.toml`
 
@@ -232,44 +267,85 @@ The env file path `~/.local/state/wl-svg-bg/env` is a stable literal on both
 sides. `pluginDataDir()` was rejected because the unit would have to hardcode
 noctalia's internal state layout anyway.
 
-## Phase 3 — interlock rework
+## Phase 3 — `homeModules.default` (this repo)
 
-In `/home/Interlock/modules/pc/animated-wallpaper.nix`, keeping the existing
-`animatedWallpaper.enable` / `svgDir` options and the opt-in/default-off
-convention:
+A new flake output: a home-manager module owning everything about *launching* the
+renderer, so no consumer has to know the binary exists.
 
-- **Remove** `niri.settings.spawn-at-startup`.
-- **Remove** `noctalia.settings.wallpaper.enabled = mkForce false` — the takeover
-  is inert without `wallpaper.enabled = true`.
-- **Add** `systemd.user.services.wl-svg-bg`:
-  - `ExecStart = "${pkg}/bin/wl-svg-bg --svg \${WL_SVG_BG_SVG}"`
-  - `Environment = "WL_SVG_BG_SVG=${cfg.svgDir}/wall.svg"` as the fallback when
-    the plugin has never written a choice
-  - `EnvironmentFile = "-%h/.local/state/wl-svg-bg/env"` to override it
-  - `PartOf` / `After` the wayland session target
-  - `Install.WantedBy` **only when noctalia is disabled**. With noctalia enabled
-    the plugin is the single lifecycle owner, so there is no boot-time
-    two-surface overlap at all.
-- **Add** the plugin source and enable it:
+Options under `programs.wl-svg-bg`:
+
+| Option | Type | Meaning |
+|---|---|---|
+| `enable` | bool, default false | opt-in, matching interlock convention |
+| `svg` | path | the SVG; becomes the unit's fallback when the plugin has never written a choice |
+| `package` | package, default `self.packages.….wl-svg-bg` | override point |
+| `noctalia` | bool | wire the plugin into noctalia; default auto-detected from whether noctalia's module is imported |
+
+What it declares:
+
+- `systemd.user.services.wl-svg-bg`:
+  - `ExecStart = "${cfg.package}/bin/wl-svg-bg --svg \${WL_SVG_BG_SVG}"`
+  - `Environment = "WL_SVG_BG_SVG=${cfg.svg}"` — the fallback
+  - `EnvironmentFile = "-%h/.local/state/wl-svg-bg/env"` — the plugin's override.
+    Confirm at implementation that `EnvironmentFile` wins over `Environment`;
+    if not, drop `Environment` and have the module pre-seed the state file.
+  - `Restart = "on-failure"`, `PartOf` / `After` the wayland session target
+  - `Install.WantedBy` **only when `noctalia` is off**. With noctalia on, the
+    plugin is the single lifecycle owner, so there is no boot-time two-surface
+    overlap at all.
+- When `noctalia` is on, the plugin source and its enablement:
   `plugins.sources += [{ kind = "path"; name = "wl-svg-bg"; location = "${pluginPkg}"; }]`
   and `plugins.enabled += [ "theta/wl-svg-bg" ]`.
 
-### Two integration traps
+**Guarding the noctalia option path.** Setting `programs.noctalia.settings.*` when
+noctalia's module is not imported is an evaluation error, and `mkIf` does not
+help — it keeps the option path and still fails. Use `lib.optionalAttrs`, which
+omits the path entirely. This is the pattern already used (and commented) in
+interlock's current `animated-wallpaper.nix`; reuse it rather than rediscovering
+it.
+
+## Phase 4 — interlock
+
+`/home/Interlock/modules/pc/animated-wallpaper.nix` keeps its
+`animatedWallpaper.enable` / `svgDir` options and its opt-in/default-off
+convention, and collapses to:
+
+```nix
+imports = [ inputs.wl-svg-bg.homeModules.default ];
+programs.wl-svg-bg = { enable = true; svg = "${cfg.svgDir}/wall.svg"; };
+```
+
+- **Remove** `niri.settings.spawn-at-startup` — the unit replaces it.
+- **Remove** `noctalia.settings.wallpaper.enabled = mkForce false` — the takeover
+  is inert without `wallpaper.enabled = true`.
+- Interlock no longer names `wallpaper.py`, the binary, or the plugin id.
+
+## Two integration traps in the noctalia wiring
+
+Both bite Phase 3 (the module is what declares the sources), but they surface as
+Phase 4 breakage on the consumer, so they are called out separately.
 
 1. **Declaring any `[[plugins.source]]` drops the built-in defaults.**
    `config_validate.cpp:741` seeds `official` + `community` only
-   `if (!sourcesConfigured && pc.sources.empty())`. Interlock must re-declare both
-   explicitly alongside the path source, or it silently loses
+   `if (!sourcesConfigured && pc.sources.empty())`. The module must re-declare
+   both explicitly alongside the path source, or the consumer silently loses
+   every plugin it was getting from the defaults — on Tau that is
    `noctalia/translator`, `alexander/game-launcher`, `noctalia/screen_recorder`
    and `nightwatch75/file-search`.
+
+   This is a genuine wart of putting the source declaration in a library module:
+   it has to reassert defaults it does not own. Mitigate by having the module
+   append to whatever `plugins.sources` already contains rather than replacing
+   it, and re-seed the two defaults only when the resulting list would otherwise
+   be the sole entry.
 2. **List merge semantics across modules are unverified.**
    `programs.noctalia.settings` is `oneOf [tomlFormat.type str path]`. Cross-module
-   attrset merging demonstrably works — the current `mkForce false` in
-   `animated-wallpaper.nix` relies on it — but whether `plugins.enabled`
-   *concatenates* or *last-wins* when set from both `noctalia.nix` and
-   `animated-wallpaper.nix` decides whether those four plugins survive. Verify
-   with `nix eval` on the built config before relying on it; fall back to setting
-   both lists from a single module if it last-wins.
+   attrset merging demonstrably works — interlock's current `mkForce false`
+   relies on it — but whether `plugins.enabled` *concatenates* or *last-wins*
+   when set from both interlock's `noctalia.nix` and this module decides whether
+   those plugins survive. Verify with `nix eval` on the built config before
+   relying on it; if it last-wins, the module must instead expose the plugin id
+   and source for the consumer to merge in itself.
 
 ## Error handling
 
@@ -296,7 +372,12 @@ documented in `CLAUDE.md`, extended. On host Tau (niri), after rebuild + relogin
 6. Change the SVG in noctalia Settings → the wallpaper reloads.
 7. Disable the plugin → noctalia's own wallpaper returns on those outputs and the
    unit stops.
-8. The four pre-existing noctalia plugins still load (trap 1).
+8. The pre-existing noctalia plugins still load (trap 1).
+9. Restart noctalia (or rebuild the config, which restarts it via
+   `X-Restart-Triggers`) → the wallpaper does **not** reload. This is the property
+   systemd was chosen for over `runStream`; if it fails, that decision was wrong.
+10. Interlock's `animated-wallpaper.nix` contains no reference to `wallpaper.py`,
+    the binary path, or the plugin id.
 
 ## Out of scope
 
