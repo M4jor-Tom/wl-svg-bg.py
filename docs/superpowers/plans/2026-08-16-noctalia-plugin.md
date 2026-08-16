@@ -620,31 +620,32 @@ Tests stub the host API and load the real service under Lua 5.1."
 
 ---
 
-### Task 4: `homeModules.default`
+### Task 4: `homeModules.default` and `homeModules.noctalia`
 
 Owns everything about *launching* the renderer, so consumers never name the
-binary.
+binary. Split into two modules — Step 2 documents the evaluation failure that
+forces the split.
 
 **Files:**
-- Create: `home-module.nix`
+- Create: `home-module.nix`, `noctalia-module.nix`
 - Modify: `flake.nix` (add `homeModules` and `checks` outputs)
 
 **Interfaces:**
-- Consumes: `packages.wl-svg-bg` (Task 1's binary), `packages.noctalia-plugin` (Task 2), and the unit name / env path contract from Task 3.
-- Produces: `homeModules.default`, declaring options `programs.wl-svg-bg.{enable, svg, package, noctalia}`. Task 6 consumes exactly these.
+- Consumes: `packages.wl-svg-bg` (Task 1), `packages.noctalia-plugin` (Task 2), and the unit name / env path contract from Task 3.
+- Produces: `homeModules.default` declaring `programs.wl-svg-bg.{enable, svg, package, pluginManagesLifecycle}`, and `homeModules.noctalia` which imports it and adds the plugin registration. Task 6 picks exactly one of the two.
 
-- [ ] **Step 1: Write the module**
+- [ ] **Step 1: Write the unit module**
 
-Create `home-module.nix`:
+Create `home-module.nix`. It knows nothing about noctalia — that separation is
+what avoids an infinite recursion; Step 2 explains why.
 
 ```nix
-# home-manager module: runs wl-svg-bg as a user service and, when noctalia is
-# present, registers the plugin that makes noctalia yield the outputs it owns.
+# home-manager module: runs wl-svg-bg as a systemd user service.
+# noctalia integration lives in noctalia-module.nix, deliberately separate.
 { self }:
 { config, lib, pkgs, ... }:
 let
   cfg = config.programs.wl-svg-bg;
-  plugin = self.packages.${pkgs.stdenv.hostPlatform.system}.noctalia-plugin;
 in
 {
   options.programs.wl-svg-bg = {
@@ -665,94 +666,127 @@ in
       description = "The wl-svg-bg package to run.";
     };
 
-    noctalia = lib.mkOption {
+    pluginManagesLifecycle = lib.mkOption {
       type = lib.types.bool;
-      default = config.programs ? noctalia;
-      defaultText = lib.literalExpression "config.programs ? noctalia";
+      default = false;
       description = ''
-        Register the noctalia plugin so noctalia yields the outputs wl-svg-bg
-        draws on. When off, the unit is started by the graphical session
-        instead of by the plugin.
+        Keep the unit out of the session's wanted-by set because something else
+        starts and stops it. Set to true by noctalia-module.nix, where the plugin
+        owns the lifecycle; starting it from both would race noctalia's own
+        Background surface at boot.
       '';
     };
   };
 
-  # The `//` must sit INSIDE mkIf. `lib.mkIf c {...}` returns the wrapper
-  # `{ _type = "if"; condition = c; content = {...}; }`, so merging onto its
-  # result would make `programs` a sibling of `_type` rather than part of
-  # `content`, and the module system would drop it.
-  config = lib.mkIf cfg.enable (
-    {
-      systemd.user.services.wl-svg-bg = {
-        Unit = {
-          Description = "Animated SVG wallpaper (WebKitGTK on a layer-shell surface)";
-          PartOf = [ config.wayland.systemd.target ];
-          After = [ config.wayland.systemd.target ];
-        };
+  config = lib.mkIf cfg.enable {
+    systemd.user.services.wl-svg-bg = {
+      Unit = {
+        Description = "Animated SVG wallpaper (WebKitGTK on a layer-shell surface)";
+        PartOf = [ config.wayland.systemd.target ];
+        After = [ config.wayland.systemd.target ];
+      };
 
-        Service = {
-          # WL_SVG_BG_SVG comes from Environment= below, overridden by the
-          # EnvironmentFile the noctalia plugin writes when the user picks an SVG.
-          ExecStart = "${cfg.package}/bin/wl-svg-bg --svg \${WL_SVG_BG_SVG}";
-          Environment = [ "WL_SVG_BG_SVG=${cfg.svg}" ];
-          EnvironmentFile = "-%h/.local/state/wl-svg-bg/env";
-          Restart = "on-failure";
-        };
-      }
-      # optionalAttrs rather than `Install = mkIf …`: depending on the
-      # home-manager version the unit body may be a freeform attrset, where an
-      # undischarged mkIf would leak `_type = "if"` into the generated unit file.
-      # With noctalia active the plugin owns start/stop, so the session must not
-      # also start the unit — that would race noctalia's own Background surface
-      # at boot. Without noctalia, nothing else would ever start it.
-      // lib.optionalAttrs (!cfg.noctalia) {
-        Install.WantedBy = [ config.wayland.systemd.target ];
+      Service = {
+        # WL_SVG_BG_SVG comes from Environment= below, overridden by the
+        # EnvironmentFile the noctalia plugin writes when the user picks an SVG.
+        # Verified on this system: EnvironmentFile does win over Environment.
+        ExecStart = "${cfg.package}/bin/wl-svg-bg --svg \${WL_SVG_BG_SVG}";
+        Environment = [ "WL_SVG_BG_SVG=${cfg.svg}" ];
+        EnvironmentFile = "-%h/.local/state/wl-svg-bg/env";
+        Restart = "on-failure";
       };
     }
-    # optionalAttrs, not mkIf: mkIf keeps the option path and still fails when
-    # noctalia's module is not imported. optionalAttrs omits it entirely.
-    // lib.optionalAttrs cfg.noctalia {
-      programs.noctalia.settings.plugins = {
-        # Declaring any source drops noctalia's built-in defaults
-        # (config_validate.cpp:741), so re-assert them alongside ours.
-        sources = [
-          { kind = "git"; name = "official"; location = "https://github.com/noctalia-dev/official-plugins"; }
-          { kind = "git"; name = "community"; location = "https://github.com/noctalia-dev/community-plugins"; }
-          { kind = "path"; name = "wl-svg-bg"; location = "${plugin}"; }
-        ];
-        enabled = [ "theta/wl-svg-bg" ];
-      };
-    }
-  );
+    # optionalAttrs is safe here: it shapes `systemd.*`, a different top-level
+    # attribute from the `programs.*` that holds the option being read, so there
+    # is no fixed-point cycle. Contrast Step 2.
+    // lib.optionalAttrs (!cfg.pluginManagesLifecycle) {
+      Install.WantedBy = [ config.wayland.systemd.target ];
+    };
+  };
 }
 ```
 
-- [ ] **Step 2: Wire the outputs and a check into `flake.nix`**
+- [ ] **Step 2: Write the noctalia module**
+
+Create `noctalia-module.nix`:
+
+```nix
+# home-manager module: registers the wl-svg-bg noctalia plugin, so noctalia
+# yields its Background surface on the outputs the renderer owns.
+#
+# Import this INSTEAD of home-module.nix (it imports that itself), and only in a
+# configuration where noctalia's own home-manager module is imported — it writes
+# programs.noctalia.settings, which has to be a declared option.
+{ self }:
+{ config, lib, pkgs, ... }:
+let
+  cfg = config.programs.wl-svg-bg;
+  plugin = self.packages.${pkgs.stdenv.hostPlatform.system}.noctalia-plugin;
+in
+{
+  imports = [ (import ./home-module.nix { inherit self; }) ];
+
+  config = {
+    # Unconditional on purpose: importing this module IS the statement that the
+    # plugin owns the lifecycle. Keeping the definition unconditional also keeps
+    # this module's contribution to `programs.*` a fixed shape, which is what
+    # avoids the recursion described below.
+    programs.wl-svg-bg.pluginManagesLifecycle = true;
+
+    programs.noctalia.settings.plugins = lib.mkIf cfg.enable {
+      # Declaring any source drops noctalia's built-in defaults
+      # (config_validate.cpp:741), so re-assert them alongside ours.
+      sources = [
+        { kind = "git"; name = "official"; location = "https://github.com/noctalia-dev/official-plugins"; }
+        { kind = "git"; name = "community"; location = "https://github.com/noctalia-dev/community-plugins"; }
+        { kind = "path"; name = "wl-svg-bg"; location = "${plugin}"; }
+      ];
+      enabled = [ "theta/wl-svg-bg" ];
+    };
+  };
+}
+```
+
+**Why two modules instead of one conditional.** A single module that shapes
+`programs.noctalia.*` from a boolean living at `programs.wl-svg-bg.*` cannot
+work. This was established by evaluation, not guessed — both horns fail:
+
+- `lib.optionalAttrs cond` decides whether the `programs` key exists *at all* in
+  the returned attrset. The module system must force `cond` to learn that shape,
+  but `cond` is itself part of `config.programs` — the very value being computed.
+  Infinite recursion, for **any** value of the boolean, not merely an
+  auto-detected default.
+- `lib.mkIf cond` keeps the key structurally present and so fixes the recursion,
+  but it registers a definition against `programs.noctalia` even when the
+  condition is `false`, producing `The option 'programs.noctalia' does not exist`
+  for anyone who does not have noctalia.
+
+Splitting removes the conditional entirely: you import the module whose behaviour
+you want. Do not re-merge these two modules.
+
+- [ ] **Step 3: Wire the outputs and checks into `flake.nix`**
 
 Add to the flake's returned attrset, alongside `packages`:
 
 ```nix
-      homeModules.default = import ./home-module.nix { inherit self; };
+      homeModules = {
+        default = import ./home-module.nix { inherit self; };
+        noctalia = import ./noctalia-module.nix { inherit self; };
+      };
 
       checks = forAll (pkgs: {
+        # The unit module alone, with noctalia nowhere in sight.
         home-module =
           let
             evaluated = pkgs.lib.evalModules {
               modules = [
-                # Stubs for the home-manager options the module writes into.
                 { options.systemd = pkgs.lib.mkOption { type = pkgs.lib.types.attrs; default = { }; }; }
                 {
                   options.wayland.systemd.target =
                     pkgs.lib.mkOption { type = pkgs.lib.types.str; default = "graphical-session.target"; };
                 }
                 (import ./home-module.nix { inherit self; })
-                {
-                  programs.wl-svg-bg = {
-                    enable = true;
-                    svg = "/tmp/wall.svg";
-                    noctalia = false;
-                  };
-                }
+                { programs.wl-svg-bg = { enable = true; svg = "/tmp/wall.svg"; }; }
               ];
               # `lib` is passed explicitly: plain `lib.evalModules` does not
               # inject it the way NixOS's own evalModules call does.
@@ -761,32 +795,90 @@ Add to the flake's returned attrset, alongside `packages`:
                 lib = pkgs.lib;
               };
             };
-            execStart = evaluated.config.systemd.user.services.wl-svg-bg.Service.ExecStart;
+            unit = evaluated.config.systemd.user.services.wl-svg-bg;
           in
-          pkgs.runCommand "check-home-module" { inherit execStart; } ''
-            echo "ExecStart=$execStart"
-            case "$execStart" in
-              *--svg*) ;;
-              *) echo "ExecStart is missing --svg"; exit 1 ;;
-            esac
-            touch $out
-          '';
+          pkgs.runCommand "check-home-module"
+            {
+              execStart = unit.Service.ExecStart;
+              install = builtins.toJSON (unit.Install or { });
+            }
+            ''
+              echo "ExecStart=$execStart"
+              echo "Install=$install"
+              case "$execStart" in
+                *--svg*) ;;
+                *) echo "ExecStart is missing --svg"; exit 1 ;;
+              esac
+              case "$install" in
+                *graphical-session.target*) ;;
+                *) echo "Install.WantedBy must be present without the noctalia module"; exit 1 ;;
+              esac
+              touch $out
+            '';
+
+        # The noctalia module: registers the plugin AND suppresses Install.
+        # This is the path that previously hit infinite recursion, so this check
+        # exists specifically so that regression cannot return silently.
+        noctalia-module =
+          let
+            evaluated = pkgs.lib.evalModules {
+              modules = [
+                { options.systemd = pkgs.lib.mkOption { type = pkgs.lib.types.attrs; default = { }; }; }
+                {
+                  options.wayland.systemd.target =
+                    pkgs.lib.mkOption { type = pkgs.lib.types.str; default = "graphical-session.target"; };
+                }
+                # Stands in for noctalia's own home-manager module.
+                { options.programs.noctalia = pkgs.lib.mkOption { type = pkgs.lib.types.attrs; default = { }; }; }
+                (import ./noctalia-module.nix { inherit self; })
+                { programs.wl-svg-bg = { enable = true; svg = "/tmp/wall.svg"; }; }
+              ];
+              specialArgs = {
+                inherit pkgs;
+                lib = pkgs.lib;
+              };
+            };
+            plugins = evaluated.config.programs.noctalia.settings.plugins;
+            unit = evaluated.config.systemd.user.services.wl-svg-bg;
+          in
+          pkgs.runCommand "check-noctalia-module"
+            {
+              enabled = builtins.toJSON plugins.enabled;
+              sources = builtins.toJSON (map (s: s.name) plugins.sources);
+              install = builtins.toJSON (unit.Install or { });
+            }
+            ''
+              echo "enabled=$enabled"
+              echo "sources=$sources"
+              echo "install=$install"
+              case "$enabled" in
+                *theta/wl-svg-bg*) ;;
+                *) echo "plugin id not enabled"; exit 1 ;;
+              esac
+              for want in official community wl-svg-bg; do
+                case "$sources" in
+                  *"$want"*) ;;
+                  *) echo "plugin source '$want' missing"; exit 1 ;;
+                esac
+              done
+              case "$install" in
+                *WantedBy*) echo "Install.WantedBy must be absent when the plugin owns the lifecycle"; exit 1 ;;
+                *) ;;
+              esac
+              touch $out
+            '';
       });
 ```
 
-- [ ] **Step 3: Run the check**
+- [ ] **Step 3b: Run the checks**
 
 ```sh
 nix flake check
 ```
 
-Expected: passes, printing an `ExecStart=…/bin/wl-svg-bg --svg ${WL_SVG_BG_SVG}`
-line.
-
-If evaluation fails because the module writes an option the stubs do not declare,
-add that option to the stub list in the same shape as the `systemd` stub above —
-the stubs exist only to stand in for home-manager, which is not a dependency of
-this flake.
+Expected: both checks pass. `noctalia-module` is the regression guard for the
+recursion described in Step 2 — if it ever reports `infinite recursion`, a
+conditional has crept back into a single module.
 
 - [ ] **Step 4: Verify `EnvironmentFile` actually overrides `Environment`**
 
@@ -940,12 +1032,22 @@ in
 
   config = lib.mkIf cfg.enable {
     home-manager.users."${config.username}" = {
-      imports = [ inputs.wl-svg-bg.homeModules.default ];
+      # Two modules, not one conditional: the noctalia variant writes
+      # programs.noctalia.settings, which only exists when noctalia's own
+      # home-manager module is imported — which interlock does exactly when
+      # config.noctalia.enable is true.
+      imports = [
+        (
+          if config.noctalia.enable then
+            inputs.wl-svg-bg.homeModules.noctalia
+          else
+            inputs.wl-svg-bg.homeModules.default
+        )
+      ];
 
       programs.wl-svg-bg = {
         enable = true;
         svg = "${cfg.svgDir}/wall.svg";
-        noctalia = config.noctalia.enable;
       };
     };
   };
