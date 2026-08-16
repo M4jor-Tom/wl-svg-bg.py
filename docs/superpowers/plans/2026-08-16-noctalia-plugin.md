@@ -677,45 +677,53 @@ in
     };
   };
 
-  config = lib.mkIf cfg.enable {
-    systemd.user.services.wl-svg-bg = {
-      Unit = {
-        Description = "Animated SVG wallpaper (WebKitGTK on a layer-shell surface)";
-        PartOf = [ config.wayland.systemd.target ];
-        After = [ config.wayland.systemd.target ];
-      };
+  # The `//` must sit INSIDE mkIf. `lib.mkIf c {...}` returns the wrapper
+  # `{ _type = "if"; condition = c; content = {...}; }`, so merging onto its
+  # result would make `programs` a sibling of `_type` rather than part of
+  # `content`, and the module system would drop it.
+  config = lib.mkIf cfg.enable (
+    {
+      systemd.user.services.wl-svg-bg = {
+        Unit = {
+          Description = "Animated SVG wallpaper (WebKitGTK on a layer-shell surface)";
+          PartOf = [ config.wayland.systemd.target ];
+          After = [ config.wayland.systemd.target ];
+        };
 
-      Service = {
-        # WL_SVG_BG_SVG comes from Environment= below, overridden by the
-        # EnvironmentFile the noctalia plugin writes when the user picks an SVG.
-        ExecStart = "${cfg.package}/bin/wl-svg-bg --svg \${WL_SVG_BG_SVG}";
-        Environment = [ "WL_SVG_BG_SVG=${cfg.svg}" ];
-        EnvironmentFile = "-%h/.local/state/wl-svg-bg/env";
-        Restart = "on-failure";
-      };
-
+        Service = {
+          # WL_SVG_BG_SVG comes from Environment= below, overridden by the
+          # EnvironmentFile the noctalia plugin writes when the user picks an SVG.
+          ExecStart = "${cfg.package}/bin/wl-svg-bg --svg \${WL_SVG_BG_SVG}";
+          Environment = [ "WL_SVG_BG_SVG=${cfg.svg}" ];
+          EnvironmentFile = "-%h/.local/state/wl-svg-bg/env";
+          Restart = "on-failure";
+        };
+      }
+      # optionalAttrs rather than `Install = mkIf …`: depending on the
+      # home-manager version the unit body may be a freeform attrset, where an
+      # undischarged mkIf would leak `_type = "if"` into the generated unit file.
       # With noctalia active the plugin owns start/stop, so the session must not
       # also start the unit — that would race noctalia's own Background surface
       # at boot. Without noctalia, nothing else would ever start it.
-      Install = lib.mkIf (!cfg.noctalia) {
-        WantedBy = [ config.wayland.systemd.target ];
+      // lib.optionalAttrs (!cfg.noctalia) {
+        Install.WantedBy = [ config.wayland.systemd.target ];
       };
-    };
-  }
-  # optionalAttrs, not mkIf: mkIf keeps the option path and still fails when
-  # noctalia's module is not imported. optionalAttrs omits it entirely.
-  // lib.optionalAttrs cfg.noctalia {
-    programs.noctalia.settings.plugins = {
-      # Declaring any source drops noctalia's built-in defaults
-      # (config_validate.cpp:741), so re-assert them alongside ours.
-      sources = [
-        { kind = "git"; name = "official"; location = "https://github.com/noctalia-dev/official-plugins"; }
-        { kind = "git"; name = "community"; location = "https://github.com/noctalia-dev/community-plugins"; }
-        { kind = "path"; name = "wl-svg-bg"; location = "${plugin}"; }
-      ];
-      enabled = [ "theta/wl-svg-bg" ];
-    };
-  };
+    }
+    # optionalAttrs, not mkIf: mkIf keeps the option path and still fails when
+    # noctalia's module is not imported. optionalAttrs omits it entirely.
+    // lib.optionalAttrs cfg.noctalia {
+      programs.noctalia.settings.plugins = {
+        # Declaring any source drops noctalia's built-in defaults
+        # (config_validate.cpp:741), so re-assert them alongside ours.
+        sources = [
+          { kind = "git"; name = "official"; location = "https://github.com/noctalia-dev/official-plugins"; }
+          { kind = "git"; name = "community"; location = "https://github.com/noctalia-dev/community-plugins"; }
+          { kind = "path"; name = "wl-svg-bg"; location = "${plugin}"; }
+        ];
+        enabled = [ "theta/wl-svg-bg" ];
+      };
+    }
+  );
 }
 ```
 
@@ -746,7 +754,12 @@ Add to the flake's returned attrset, alongside `packages`:
                   };
                 }
               ];
-              specialArgs = { inherit pkgs; };
+              # `lib` is passed explicitly: plain `lib.evalModules` does not
+              # inject it the way NixOS's own evalModules call does.
+              specialArgs = {
+                inherit pkgs;
+                lib = pkgs.lib;
+              };
             };
             execStart = evaluated.config.systemd.user.services.wl-svg-bg.Service.ExecStart;
           in
