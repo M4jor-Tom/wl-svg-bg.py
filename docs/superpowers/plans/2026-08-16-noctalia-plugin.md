@@ -947,67 +947,70 @@ Removed deliberately:
 - `home.packages = [ pkg ]` — the unit references the binary by store path. Add
   it back only if you want `wl-svg-bg` on your interactive `PATH`.
 
-- [ ] **Step 3: Evaluate the config**
+- [ ] **Step 3: Lint the interlock flake**
 
 ```sh
 cd /home/Interlock && nix flake check
 ```
-Expected: passes. If it fails on an unknown `programs.wl-svg-bg` option, the
-flake input is stale — `nix flake lock --update-input wl-svg-bg`.
+Expected: passes.
 
-- [ ] **Step 4: Verify the plugin list survived the source declaration**
+Note `/home/Interlock` is a **shared modules flake**, not a system config — it
+exports `nixosModules` only (see its `AGENTS.md`). Do **not** look for
+`nixosConfigurations` here; they live in `/etc/nixos`, which consumes interlock
+via `git+file:///home/Interlock`. Step 4 evaluates there.
+
+- [ ] **Step 4: Evaluate the host config with the local flake overridden in**
+
+interlock's `wl-svg-bg` input is `github:M4jor-Tom/wl-svg-bg.py`, so it will not
+see `homeModules.default` until this branch is published. Override it to the
+local checkout to evaluate now:
+
+```sh
+cd /etc/nixos
+nix eval --raw \
+  --override-input interlock/wl-svg-bg /home/theta/repos/wl-svg-bg \
+  ".#nixosConfigurations.Tau.config.home-manager.users.theta.systemd.user.services.wl-svg-bg.Service.ExecStart"
+```
+Expected: a store path ending in `/bin/wl-svg-bg --svg ${WL_SVG_BG_SVG}`.
+
+This is an evaluation-only check. **Do not run `nixos-rebuild switch`** — that
+needs sudo and a relogin, and is left to the user (see Step 7).
+
+- [ ] **Step 5: Verify the plugin list survived the source declaration**
 
 This is the trap from the spec: cross-module merging of
 `programs.noctalia.settings.plugins.enabled` may concatenate or last-win.
 
 ```sh
-cd /home/Interlock
-nix eval --raw ".#nixosConfigurations.Tau.config.home-manager.users.$USER.programs.noctalia.settings.plugins.enabled" \
-  2>/dev/null || nix build ".#nixosConfigurations.Tau.config.system.build.toplevel" --dry-run
+cd /etc/nixos
+nix eval --json \
+  --override-input interlock/wl-svg-bg /home/theta/repos/wl-svg-bg \
+  ".#nixosConfigurations.Tau.config.home-manager.users.theta.programs.noctalia.settings.plugins"
 ```
 
-Then inspect the generated config directly:
-```sh
-nix build ".#nixosConfigurations.Tau.config.system.build.toplevel" --no-link --print-out-paths
-```
-and after a rebuild, check the live file:
-```sh
-rg -n "enabled" -A 8 ~/.config/noctalia/config.toml
-```
+Expected: `enabled` holds all four pre-existing ids (`noctalia/translator`,
+`alexander/game-launcher`, `noctalia/screen_recorder`, `nightwatch75/file-search`)
+**plus** `theta/wl-svg-bg`; `sources` holds three entries (`official`,
+`community`, `wl-svg-bg`).
 
-Expected: all four pre-existing plugin ids **plus** `theta/wl-svg-bg`, and three
-sources (`official`, `community`, `wl-svg-bg`).
+If `enabled` contains only `theta/wl-svg-bg`, the merge last-wins. Fix by adding
+`"theta/wl-svg-bg"` to the list in `/home/Interlock/modules/pc/noctalia.nix` and
+setting `programs.wl-svg-bg.noctalia = false` in `animated-wallpaper.nix`, so the
+module does not declare it a second time. Record which way it went in your
+report — it settles an open question in the spec.
 
-If the list contains only `theta/wl-svg-bg`, the merge last-wins. Fix by moving
-the `plugins.enabled` entry into `/home/Interlock/modules/pc/noctalia.nix`'s own
-list and setting `programs.wl-svg-bg.noctalia = false` so the module does not
-declare it twice.
-
-- [ ] **Step 5: Rebuild and relogin, then run the full verification**
+- [ ] **Step 6: Confirm interlock no longer names the renderer**
 
 ```sh
-sudo nixos-rebuild switch --flake /home/Interlock
+rg -n "wallpaper\.py|bin/wl-svg-bg|theta/wl-svg-bg|spawn-at-startup|mkForce" \
+  /home/Interlock/modules/pc/animated-wallpaper.nix
 ```
-Relogin, then check every item:
+Expected: **no matches**.
 
-1. `systemctl --user status wl-svg-bg` → active, one process.
-2. The SVG animates on every monitor.
-3. `journalctl --user -u noctalia | rg "managed by external source"` → one line
-   per owned connector.
-4. `journalctl --user -u wl-svg-bg | rg -i "layer surface|not a layer"` → **no
-   matches**. Any match means the `LD_PRELOAD` fix regressed.
-5. Hotplug a monitor → a surface appears on it and noctalia yields it.
-6. Change the SVG in noctalia Settings → the wallpaper reloads.
-7. Clear the SVG setting → outputs released, noctalia's wallpaper returns, unit
-   stops.
-8. The pre-existing noctalia plugins still load.
-9. `systemctl --user restart noctalia` → the wallpaper does **not** reload. This
-   is the property systemd was chosen for over `runStream`; if it fails, that
-   decision was wrong and the spec needs revisiting.
-10. `rg -n "wallpaper.py|bin/wl-svg-bg|theta/wl-svg-bg" /home/Interlock/modules/pc/animated-wallpaper.nix`
-    → **no matches**.
+- [ ] **Step 7: Commit in the interlock repo**
 
-- [ ] **Step 6: Commit in the interlock repo**
+Note `docs/roadmap/planned/noctalia_plugin.md` and `CLAUDE.md` are untracked in
+`wl-svg-bg`; leave them alone here, Step 8 handles the roadmap doc.
 
 ```bash
 cd /home/Interlock
@@ -1023,13 +1026,15 @@ The mkForce false had to go regardless: noctalia ignores the external-managed
 takeover entirely while wallpaper.enabled is false."
 ```
 
-- [ ] **Step 7: Move the roadmap doc**
+- [ ] **Step 8: Move the roadmap doc**
 
 Back in `wl-svg-bg`:
 
+`docs/roadmap/` is **untracked**, so `git mv` would fail. Use a plain move:
+
 ```bash
 mkdir -p docs/roadmap/done
-git mv docs/roadmap/planned/noctalia_plugin.md docs/roadmap/done/noctalia_plugin.md
+mv docs/roadmap/planned/noctalia_plugin.md docs/roadmap/done/noctalia_plugin.md
 ```
 
 Add this note at the top of that file, under the `**Status:**` line:
@@ -1047,6 +1052,30 @@ Add this note at the top of that file, under the `**Status:**` line:
 git add docs/roadmap
 git commit -m "docs: mark the noctalia plugin roadmap item done"
 ```
+
+- [ ] **Step 9: Hand the live verification to the user**
+
+Everything above is evaluation-only. These need sudo, a relogin, and physical
+monitor hotplug, so they are **not** run by the implementer — collect them in the
+report for the user:
+
+1. `sudo nixos-rebuild switch --flake /etc/nixos` (after the branch is published,
+   or with `--override-input interlock/wl-svg-bg /home/theta/repos/wl-svg-bg`),
+   then relogin.
+2. `systemctl --user status wl-svg-bg` → active, one process.
+3. The SVG animates on every monitor.
+4. `journalctl --user -u noctalia | rg "managed by external source"` → one line
+   per owned connector.
+5. `journalctl --user -u wl-svg-bg | rg -i "layer surface|not a layer"` → **no
+   matches**. Any match means the `LD_PRELOAD` fix regressed.
+6. Hotplug a monitor → a surface appears on it and noctalia yields it.
+7. Change the SVG in noctalia Settings → the wallpaper reloads.
+8. Clear the SVG setting → outputs released, noctalia's wallpaper returns, unit
+   stops.
+9. The pre-existing noctalia plugins still load.
+10. `systemctl --user restart noctalia` → the wallpaper does **not** reload. This
+    is the property systemd was chosen for over `runStream`; if it fails, that
+    decision was wrong and the spec needs revisiting.
 
 ---
 
