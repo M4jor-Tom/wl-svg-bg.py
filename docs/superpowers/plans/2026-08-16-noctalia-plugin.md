@@ -994,10 +994,36 @@ any source drops the built-in defaults."
 Add under the existing fenced command block:
 
 ```sh
-nix build .#noctalia-plugin        # the noctalia plugin directory
-nix flake check                    # evaluates both home-manager modules
-./result/bin/wl-svg-bg --self-check
+nix build .#noctalia-plugin --no-link     # the noctalia plugin directory
+nix flake check                           # evaluates both home-manager modules
+nix build && ./result/bin/wl-svg-bg --self-check
 nix shell nixpkgs#lua5_1 -c lua noctalia-plugin/tests/test_service.lua
+```
+
+`--no-link` on the plugin build matters: without it, `nix build .#noctalia-plugin`
+repoints `./result` at the plugin directory, which has no `bin/`, and the
+`--self-check` line below then fails with a confusing "No such file".
+
+- [ ] **Step 1b: Correct two now-stale pre-existing sentences**
+
+Tasks 1-4 made these misleading. Both are in `CLAUDE.md`'s existing prose, not in
+anything this task adds.
+
+Replace `wallpaper.py is the whole program; flake.nix packages it.` with:
+
+```markdown
+`wallpaper.py` is the renderer and the only part that draws; `flake.nix` packages
+it alongside the noctalia plugin (`packages.noctalia-plugin`) and the two
+home-manager modules described below.
+```
+
+Then, in the paragraph beginning `Must run **inside a running wlr-layer-shell
+Wayland session**`, replace its first sentence with:
+
+```markdown
+The renderer must run **inside a running wlr-layer-shell Wayland session** (niri,
+sway, Hyprland, …); the build, `nix flake check`, `--self-check` and the Lua test
+above all run anywhere.
 ```
 
 - [ ] **Step 2: Add an Architecture subsection**
