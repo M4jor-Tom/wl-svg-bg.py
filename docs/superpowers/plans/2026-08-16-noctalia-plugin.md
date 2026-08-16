@@ -349,6 +349,14 @@ Create `noctalia-plugin/tests/test_service.lua`. It stubs the host API, loads th
 real `service.luau`, and records every host call. It runs under plain Lua 5.1 —
 the service uses only Lua-5.1-compatible syntax, and Luau has no `loadstring`.
 
+> **The stub below is the version this plan originally shipped and it has a hole
+> — see the shipped file for the corrected one.** Its `runAsync` takes only
+> `cmd`, so the result callback is dropped and never invoked, and every non-zero
+> `exitCode` path in `service.luau` goes untested. That is how "a failed start
+> leaves the outputs yielded forever" survived review. The stub must call `cb`
+> with a controllable exit code, and must give `readFile` back what `writeFile`
+> wrote so the start-vs-restart comparison is exercised too.
+
 ```lua
 -- Stub host + harness for service.luau. Run: lua noctalia-plugin/tests/test_service.lua
 local SERVICE = "noctalia-plugin/wl-svg-bg/service.luau"
@@ -468,6 +476,15 @@ placeholder only calls `noctalia.log`.
 - [ ] **Step 3: Write the implementation**
 
 Replace `noctalia-plugin/wl-svg-bg/service.luau` entirely:
+
+> **Superseded by the shipped file — read that, not this.** Review found three
+> defects in the version below, all fixed in
+> `noctalia-plugin/wl-svg-bg/service.luau`: `onOutputsChanged` gated on `owned`
+> instead of on the `svg` setting (a load with every output asleep disarmed it
+> for the session); a failed `start` left the outputs yielded with nothing
+> drawing on them; and `activate` chose `start`/`restart` from its caller instead
+> of from whether the env file's content actually changed, so a declarative SVG
+> change did nothing until the next relogin.
 
 ```lua
 -- Coordinates wl-svg-bg, an external WebKitGTK layer-shell renderer, with
@@ -952,9 +969,11 @@ systemd-run --user --wait --pipe \
 
 Expected: `/tmp/override.svg`.
 
-If it prints `/tmp/fallback.svg` instead, drop `Environment` from the unit and
-have the module pre-seed the state file with `home.file` or an `ExecStartPre`
-that writes it only when absent. Record whichever way it went in the spec.
+**Settled: it printed `/tmp/override.svg` — `EnvironmentFile` wins.** The
+fallback (drop `Environment`, pre-seed the state file) was not needed. The
+consequence is that the unit's declarative `Environment=` is shadowed for good
+once the plugin has written the file, which is why `service.luau` compares the
+file's content and issues `restart` rather than `start` when it differs.
 
 - [ ] **Step 5: Confirm nothing regressed**
 
@@ -967,7 +986,7 @@ Expected: `wl-svg-bg: self-check ok`, then `plugin ok`.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add home-module.nix flake.nix
+git add home-module.nix noctalia-module.nix flake.nix
 git commit -m "feat: export a home-manager module that owns the launch mechanism
 
 Declares the wl-svg-bg user unit and, when noctalia is present, registers the
@@ -1229,16 +1248,17 @@ nix eval --json \
   ".#nixosConfigurations.Tau.config.home-manager.users.theta.programs.noctalia.settings.plugins"
 ```
 
-Note the key to inspect is `source` (singular), not `sources`.\n\nExpected: `enabled` holds all four pre-existing ids (`noctalia/translator`,
+Note the key to inspect is `source` (singular), not `sources`.
+
+Expected: `enabled` holds all four pre-existing ids (`noctalia/translator`,
 `alexander/game-launcher`, `noctalia/screen_recorder`, `nightwatch75/file-search`)
-**plus** `theta/wl-svg-bg`; `sources` holds three entries (`official`,
+**plus** `theta/wl-svg-bg`; `source` holds three entries (`official`,
 `community`, `wl-svg-bg`).
 
-If `enabled` contains only `theta/wl-svg-bg`, the merge last-wins. Fix by adding
-`"theta/wl-svg-bg"` to the list in `/home/Interlock/modules/pc/noctalia.nix` and
-setting `programs.wl-svg-bg.noctalia = false` in `animated-wallpaper.nix`, so the
-module does not declare it a second time. Record which way it went in your
-report — it settles an open question in the spec.
+**Settled: it concatenates.** Measured on the Tau config — `enabled` came back
+with all five ids and `source` with all three. The last-wins fallback (add
+`"theta/wl-svg-bg"` to `/home/Interlock/modules/pc/noctalia.nix` and stop the
+module declaring it a second time) is not needed. This closes trap 2 in the spec.
 
 - [ ] **Step 6: Confirm interlock no longer names the renderer**
 
@@ -1300,9 +1320,26 @@ Everything above is evaluation-only. These need sudo, a relogin, and physical
 monitor hotplug, so they are **not** run by the implementer — collect them in the
 report for the user:
 
-1. `sudo nixos-rebuild switch --flake /etc/nixos` (after the branch is published,
-   or with `--override-input interlock/wl-svg-bg /home/theta/repos/wl-svg-bg`),
-   then relogin.
+**Both repos have to land together.** interlock's `wl-svg-bg` input is
+`github:M4jor-Tom/wl-svg-bg.py` and its own change lives on the unmerged branch
+`feature/wl-svg-bg-plugin`, while `/etc/nixos` pins interlock **by revision**. So
+until this branch is published *and* interlock's `flake.lock` is updated *and*
+`/etc/nixos` re-locks interlock, a plain `nixos-rebuild` deploys the old
+`animated-wallpaper.nix` — the one with `spawn-at-startup` and
+`wallpaper.enabled = mkForce false`. It will look like it succeeded.
+
+1. Deploy. Until both repos are published, **two** overrides are needed, exactly
+   as in Steps 4 and 5 — one override is not enough and fails silently:
+
+   ```sh
+   sudo nixos-rebuild switch --flake /etc/nixos \
+     --override-input interlock /home/Interlock \
+     --override-input interlock/wl-svg-bg /home/theta/repos/wl-svg-bg
+   ```
+
+   Then relogin. Afterwards, confirm the new module is what got deployed:
+   `rg -n "spawn-at-startup|mkForce" /home/Interlock/modules/pc/animated-wallpaper.nix`
+   → no matches.
 2. `systemctl --user status wl-svg-bg` → active, one process.
 3. The SVG animates on every monitor.
 4. `journalctl --user -u noctalia | rg "managed by external source"` → one line
@@ -1312,11 +1349,30 @@ report for the user:
 6. Hotplug a monitor → a surface appears on it and noctalia yields it.
 7. Change the SVG in noctalia Settings → the wallpaper reloads.
 8. Clear the SVG setting → outputs released, noctalia's wallpaper returns, unit
-   stops.
+   stops. Then `systemctl --user restart noctalia` → it stays off (the plugin
+   re-reads an empty `svg` and claims nothing). Note the next rebuild re-seeds
+   `plugin_settings."theta/wl-svg-bg".svg` and turns it back on; clearing the
+   setting is a runtime off-switch, not a permanent one.
 9. The pre-existing noctalia plugins still load.
-10. `systemctl --user restart noctalia` → the wallpaper does **not** reload. This
-    is the property systemd was chosen for over `runStream`; if it fails, that
-    decision was wrong and the spec needs revisiting.
+10. `systemctl --user restart noctalia` with the SVG unchanged → the wallpaper
+    does **not** reload. This is the property systemd was chosen for over
+    `runStream`; if it fails, that decision was wrong and the spec needs
+    revisiting.
+11. **The declarative path.** Change `svgDir` in
+    `/home/Interlock/modules/pc/animated-wallpaper.nix` (or whatever feeds it) to
+    a different animated SVG, rebuild as in item 1 — **no relogin** — and the
+    wallpaper changes. This is the other half of item 10: home-manager restarts
+    noctalia and the renderer in unspecified order, and `EnvironmentFile`
+    permanently shadows the unit's `Environment=`, so this only works because the
+    plugin compares the env file's content and issues `restart` instead of
+    `start` when it differs. If the wallpaper only changes after a relogin, that
+    comparison broke.
+
+**Rollback.** If the screen comes up bare (no wallpaper at all),
+`systemctl --user restart noctalia` will **not** help — the plugin re-claims the
+outputs on every load. The two escapes are: clear the `svg` setting in noctalia
+Settings (releases the outputs and stops the unit immediately), or
+`sudo nixos-rebuild --rollback switch`.
 
 ---
 
@@ -1346,4 +1402,7 @@ Tasks 1. The setting key `svg` is identical across `plugin.toml` (Task 2),
 `noctalia.getConfig("svg")` (Task 3) and the tests. The unit name
 `wl-svg-bg.service` and env path `~/.local/state/wl-svg-bg/env` match across
 Tasks 3, 4 and 6. Option names `programs.wl-svg-bg.{enable, svg, package,
-noctalia}` are declared in Task 4 and consumed identically in Task 6.
+pluginManagesLifecycle}` are declared in Task 4 and consumed identically in
+Task 6. (The `noctalia` bool this plan originally named was abandoned as
+unimplementable — it forced its own fixed point — and replaced by
+`pluginManagesLifecycle` plus the two modules `homeModules.{default,noctalia}`.)

@@ -77,6 +77,7 @@ Registered flat under `noctalia.*` (`src/scripting/luau_host.cpp:1585-1640`):
 | `noctalia.commandExists(name)` | bool |
 | `noctalia.getConfig(key)` | reads a manifest-declared setting; warns loudly on undeclared keys |
 | `noctalia.writeFile(path, data)` / `mkdirAll(path)` | `(ok, err)`; **unsandboxed** — `luau_host.cpp:820` states "No sandbox — the trust model allows any path" |
+| `noctalia.readFile(path)` | contents, or nil + err (`cannot open file` / `cannot read file` / `file too large`). Used to tell a changed env file from an unchanged one |
 | `noctalia.expandPath`, `notifyError`, `log` | as named |
 
 `runAsync` gives no PID and no kill API.
@@ -136,7 +137,13 @@ with no settings surface. Settings must be plugin-level `[[setting]]`.
 
 ### Distribution
 
-`plugins.sources` accepts `kind = "path"`, whose root is scanned **in place** and
+The config key is **`plugins.source`, singular** — it is the TOML array-of-tables
+key read as `(*pluginsTbl)["source"]` at `config_validate.cpp:739`. `sources` is
+the *C++ struct field* name and is **not** the key: writing it validates with
+only a warning and is then ignored, so the plugin never loads, nothing starts the
+unit, and every check still passes. This bit once; do not "correct" it to plural.
+
+`plugins.source` accepts `kind = "path"`, whose root is scanned **in place** and
 never written to (`plugin_catalog.cpp:257`, `plugin_file_cache.cpp:80`,
 `plugin_source_paths.cpp:63`) — a read-only Nix store path works directly. The
 registry iterates subdirectories looking for `plugin.toml` and reads the id from
@@ -310,7 +317,23 @@ Options under `programs.wl-svg-bg`:
 | `enable` | bool, default false | opt-in, matching interlock convention |
 | `svg` | path | the SVG; becomes the unit's fallback when the plugin has never written a choice |
 | `package` | package, default `self.packages.….wl-svg-bg` | override point |
-| `noctalia` | bool | wire the plugin into noctalia; default auto-detected from whether noctalia's module is imported |
+| `pluginManagesLifecycle` | bool, default false | something else starts and stops the unit, so keep it out of the session's wanted-by set |
+
+> **Settled — the `noctalia` bool was abandoned as unimplementable.** It was
+> specified as "auto-detected from whether noctalia's module is imported", and no
+> such detection exists: `optionalAttrs` must force its condition to decide
+> whether the `programs.noctalia` path is emitted at all, but that condition is
+> computed from `config.programs.*`, which is part of the same fixed point —
+> infinite recursion for *any* value. `mkIf` does not help either: it registers a
+> definition against `programs.noctalia` even when false, so it errors for anyone
+> without noctalia.
+>
+> **Shipped instead:** `pluginManagesLifecycle` (above) plus two flake outputs.
+> `homeModules.default` declares only the unit. `homeModules.noctalia` imports it,
+> sets `pluginManagesLifecycle = true` unconditionally, and adds the plugin
+> registration — importing it *is* the statement that the plugin owns the
+> lifecycle, which keeps each module's contribution to `programs.*` a fixed shape.
+> Consumers pick exactly one. Do not re-merge them.
 
 What it declares:
 
@@ -318,15 +341,29 @@ What it declares:
   - `ExecStart = "${cfg.package}/bin/wl-svg-bg --svg \${WL_SVG_BG_SVG}"`
   - `Environment = "WL_SVG_BG_SVG=${cfg.svg}"` — the fallback
   - `EnvironmentFile = "-%h/.local/state/wl-svg-bg/env"` — the plugin's override.
-    Confirm at implementation that `EnvironmentFile` wins over `Environment`;
-    if not, drop `Environment` and have the module pre-seed the state file.
+
+    > **Settled by measurement: `EnvironmentFile` wins over `Environment`.**
+    > Checked with `systemd-run --user --wait --pipe` setting both; the file's
+    > value is what `ExecStart` sees. The fallback plan (drop `Environment`, have
+    > the module pre-seed the state file) was therefore not needed.
+    >
+    > The consequence is load-bearing and not obviously good: once the plugin has
+    > written that file, the unit's declarative `Environment=` is shadowed *for
+    > good*. A rebuild that changes `svg` restarts noctalia and the renderer in
+    > unspecified order, so the renderer can re-read the stale file — which is why
+    > `service.luau` compares the file's current content with what it is about to
+    > write and issues `restart` rather than `start` when they differ.
   - `Restart = "on-failure"`, `PartOf` / `After` the wayland session target
-  - `Install.WantedBy` **only when `noctalia` is off**. With noctalia on, the
-    plugin is the single lifecycle owner, so there is no boot-time two-surface
-    overlap at all.
-- When `noctalia` is on, the plugin source and its enablement:
-  `plugins.sources += [{ kind = "path"; name = "wl-svg-bg"; location = "${pluginPkg}"; }]`
-  and `plugins.enabled += [ "theta/wl-svg-bg" ]`.
+  - `Install.WantedBy` **only when `pluginManagesLifecycle` is false**. With the
+    plugin on, it is the single lifecycle owner, so there is no boot-time
+    two-surface overlap at all.
+- `homeModules.noctalia` additionally declares the plugin source and its
+  enablement: `plugins.source` (singular!) gets
+  `{ kind = "path"; name = "wl-svg-bg"; location = "${pluginPkg}"; }`
+  alongside the re-asserted `official`/`community` defaults, and
+  `plugins.enabled` gets `"theta/wl-svg-bg"`. It also seeds
+  `plugin_settings."theta/wl-svg-bg".svg` from `cfg.svg` — without that seed
+  nothing renders on first boot; see trap 5 in `CLAUDE.md`.
 
 **Guarding the noctalia option path.** Setting `programs.noctalia.settings.*` when
 noctalia's module is not imported is an evaluation error, and `mkIf` does not
@@ -342,9 +379,16 @@ it.
 convention, and collapses to:
 
 ```nix
-imports = [ inputs.wl-svg-bg.homeModules.default ];
+imports = [
+  (if config.noctalia.enable
+   then inputs.wl-svg-bg.homeModules.noctalia
+   else inputs.wl-svg-bg.homeModules.default)
+];
 programs.wl-svg-bg = { enable = true; svg = "${cfg.svgDir}/wall.svg"; };
 ```
+
+(The `if` is on `config.noctalia.enable`, an interlock option, so it is outside
+the fixed point that killed the auto-detecting `noctalia` bool above.)
 
 - **Remove** `niri.settings.spawn-at-startup` — the unit replaces it.
 - **Remove** `noctalia.settings.wallpaper.enabled = mkForce false` — the takeover
@@ -365,18 +409,17 @@ Phase 4 breakage on the consumer, so they are called out separately.
    and `nightwatch75/file-search`.
 
    This is a genuine wart of putting the source declaration in a library module:
-   it has to reassert defaults it does not own. Mitigate by having the module
-   append to whatever `plugins.sources` already contains rather than replacing
-   it, and re-seed the two defaults only when the resulting list would otherwise
-   be the sole entry.
-2. **List merge semantics across modules are unverified.**
-   `programs.noctalia.settings` is `oneOf [tomlFormat.type str path]`. Cross-module
-   attrset merging demonstrably works — interlock's current `mkForce false`
-   relies on it — but whether `plugins.enabled` *concatenates* or *last-wins*
-   when set from both interlock's `noctalia.nix` and this module decides whether
-   those plugins survive. Verify with `nix eval` on the built config before
-   relying on it; if it last-wins, the module must instead expose the plugin id
-   and source for the consumer to merge in itself.
+   it has to reassert defaults it does not own. `noctalia-module.nix` lists all
+   three entries (`official`, `community`, `wl-svg-bg`) explicitly.
+2. **List merge semantics across modules.**
+
+   > **Settled: `plugins.enabled` concatenates, so pre-existing plugins
+   > survive.** `programs.noctalia.settings` is `oneOf [tomlFormat.type str
+   > path]`, and `tomlFormat.type` bottoms out in `types.listOf` for a list-valued
+   > key, whose `merge` is `concatLists`. Verified by `nix eval` on the built Tau
+   > config: `enabled` holds interlock's four pre-existing ids **plus**
+   > `theta/wl-svg-bg`. The fallback (expose the id for the consumer to merge in
+   > itself) was therefore not needed, and `plugins.source` merges the same way.
 
 ## Error handling
 
@@ -384,6 +427,13 @@ Phase 4 breakage on the consumer, so they are called out separately.
   or `timedOut` surfaces through `noctalia.notifyError`.
 - Empty or missing `svg` setting → notify and **claim nothing**, so noctalia keeps
   drawing its own wallpaper. Failing to a static wallpaper beats failing to black.
+- **A `start`/`restart` that fails releases the outputs again.** They are claimed
+  before `systemctl` runs, so the same rule has to hold after the fact: a unit
+  that will not start (SVG deleted, or the plugin enabled from noctalia's browser
+  on a machine whose home-manager config never declared the unit) would otherwise
+  leave noctalia's Background surface torn down with nothing drawing in its place
+  — bare compositor, and only a transient notification to say why. A failed
+  `stop` does **not** re-claim.
 - `commandExists("systemctl")` guard before the first call.
 - A `writeFile` failure aborts the start path rather than restarting the unit
   against a stale env file.
@@ -406,11 +456,16 @@ documented in `CLAUDE.md`, extended. On host Tau (niri), after rebuild + relogin
    stops the unit but leaves the outputs yielded until noctalia restarts — the
    documented, accepted limitation.)
 8. The pre-existing noctalia plugins still load (trap 1).
-9. Restart noctalia (or rebuild the config, which restarts it via
-   `X-Restart-Triggers`) → the wallpaper does **not** reload. This is the property
-   systemd was chosen for over `runStream`; if it fails, that decision was wrong.
+9. Restart noctalia (`systemctl --user restart noctalia`) with the SVG unchanged →
+   the wallpaper does **not** reload. This is the property systemd was chosen for
+   over `runStream`; if it fails, that decision was wrong.
 10. Interlock's `animated-wallpaper.nix` contains no reference to `wallpaper.py`,
     the binary path, or the plugin id.
+11. Change `svgDir` in Nix and rebuild → the wallpaper changes **without a
+    relogin**. Items 9 and 11 are the two halves of the same rule and only both
+    hold because the plugin compares the env file's content: same content →
+    `start` (a no-op on a running unit, item 9), different content → `restart`
+    (item 11).
 
 ## Out of scope
 
