@@ -56,5 +56,46 @@
           default = wl-svg-bg;
         }
       );
+
+      homeModules.default = import ./home-module.nix { inherit self; };
+
+      checks = forAll (pkgs: {
+        home-module =
+          let
+            evaluated = pkgs.lib.evalModules {
+              modules = [
+                # Stubs for the home-manager options the module writes into.
+                { options.systemd = pkgs.lib.mkOption { type = pkgs.lib.types.attrs; default = { }; }; }
+                {
+                  options.wayland.systemd.target =
+                    pkgs.lib.mkOption { type = pkgs.lib.types.str; default = "graphical-session.target"; };
+                }
+                (import ./home-module.nix { inherit self; })
+                {
+                  programs.wl-svg-bg = {
+                    enable = true;
+                    svg = "/tmp/wall.svg";
+                    noctalia = false;
+                  };
+                }
+              ];
+              # `lib` is passed explicitly: plain `lib.evalModules` does not
+              # inject it the way NixOS's own evalModules call does.
+              specialArgs = {
+                inherit pkgs;
+                lib = pkgs.lib;
+              };
+            };
+            execStart = evaluated.config.systemd.user.services.wl-svg-bg.Service.ExecStart;
+          in
+          pkgs.runCommand "check-home-module" { inherit execStart; } ''
+            echo "ExecStart=$execStart"
+            case "$execStart" in
+              *--svg*) ;;
+              *) echo "ExecStart is missing --svg"; exit 1 ;;
+            esac
+            touch $out
+          '';
+      });
     };
 }
