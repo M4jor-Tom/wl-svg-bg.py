@@ -831,8 +831,11 @@ Add to the flake's returned attrset, alongside `packages`:
                 *--svg*) ;;
                 *) echo "ExecStart is missing --svg"; exit 1 ;;
               esac
+              # Inside a Nix '' '' string, ''${...} escapes the interpolation so
+              # the literal reaches the shell; a bare ${...} would be read as a
+              # Nix variable and fail to parse.
               case "$execStart" in
-                *'${WL_SVG_BG_SVG}'*) ;;
+                *"\''${WL_SVG_BG_SVG}"*) ;;
                 *) echo "ExecStart must expand \''${WL_SVG_BG_SVG}"; exit 1 ;;
               esac
               [ "$envFile" = "-%h/.local/state/wl-svg-bg/env" ] || {
@@ -861,7 +864,15 @@ Add to the flake's returned attrset, alongside `packages`:
                     pkgs.lib.mkOption { type = pkgs.lib.types.str; default = "graphical-session.target"; };
                 }
                 # Stands in for noctalia's own home-manager module.
-                { options.programs.noctalia = pkgs.lib.mkOption { type = pkgs.lib.types.attrs; default = { }; }; }
+                # attrsOf anything, NOT plain attrs: `types.attrs`'s merge does
+                # not discharge a nested mkIf, so `plugins.enabled` comes back
+                # missing and the check fails for the wrong reason.
+                {
+                  options.programs.noctalia = pkgs.lib.mkOption {
+                    type = pkgs.lib.types.attrsOf pkgs.lib.types.anything;
+                    default = { };
+                  };
+                }
                 (import ./noctalia-module.nix { inherit self; })
                 { programs.wl-svg-bg = { enable = true; svg = "/tmp/wall.svg"; }; }
               ];
