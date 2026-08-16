@@ -244,8 +244,39 @@ Roughly 50 lines. Module state: `owned`, a set of claimed connector names.
 | script body | write env file → claim outputs → `systemctl --user start` |
 | `onEnable()` | same as script body |
 | `onOutputsChanged()` | claim any connector not already in `owned` |
-| `onConfigChanged()` | rewrite env file → `systemctl --user restart` |
-| `onExit(sig, reason)` | on `disable` / `uninstall` **only**: release outputs, `systemctl --user stop` |
+| `onConfigChanged()` | SVG set → rewrite env file, claim, `systemctl --user restart`. SVG cleared → **release outputs**, `systemctl --user stop` |
+| `onExit(sig, reason)` | on `disable` / `uninstall` **only**: `systemctl --user stop`. **No output release — see below** |
+
+### `onExit` cannot release outputs — verified constraint
+
+**Do not add `setWallpaperEnabled` to `onExit`; it is provably a no-op.**
+
+`setWallpaperEnabled` does not act directly — it queues a `ScriptSideEffect`
+(`luau_host.cpp:2497`). Side effects reach the shell only via `collectResult` →
+`result.sideEffects` (`script_runtime.cpp:942-948`). The `Stop` event path calls
+`teardownHost(...)` and **returns before reaching `processEvent`/`collectResult`**
+(`script_runtime.cpp:527-537`), and `onExit`'s own result is `(void)`-discarded
+(`:815`). So every `setWallpaperEnabled` and `notifyError` issued from `onExit` is
+silently dropped.
+
+`runAsync` is unaffected — it spawns immediately rather than queueing — so
+`systemctl stop` from `onExit` works. There is no IPC alternative: the wallpaper
+IPC surface is only `wallpaper-random/next/previous/get/set`.
+
+Consequences, accepted deliberately:
+
+- **The runtime off-switch is clearing the `svg` setting**, not disabling the
+  plugin. `onConfigChanged` side effects do flush, so that path releases the
+  outputs and stops the renderer cleanly.
+- **Disabling the plugin outright** stops the renderer but leaves its outputs
+  yielded, showing noctalia's background until noctalia next restarts. Because
+  the managed set is runtime-only, that restart fully self-heals — and in the
+  NixOS path a disable edits `config.toml`, which restarts noctalia anyway via
+  `X-Restart-Triggers`.
+
+This is arguably a noctalia core bug — any plugin releasing state on disable hits
+it, the mpvpaper takeover included. Worth reporting upstream; the workaround
+above is what ships regardless.
 
 Design points:
 
@@ -370,8 +401,10 @@ documented in `CLAUDE.md`, extended. On host Tau (niri), after rebuild + relogin
    fix survived.
 5. Hotplug a monitor: a surface appears on it, and noctalia yields it.
 6. Change the SVG in noctalia Settings → the wallpaper reloads.
-7. Disable the plugin → noctalia's own wallpaper returns on those outputs and the
-   unit stops.
+7. Clear the SVG setting → outputs are released, noctalia's own wallpaper returns,
+   and the unit stops. (This is the off-switch. Disabling the plugin instead
+   stops the unit but leaves the outputs yielded until noctalia restarts — the
+   documented, accepted limitation.)
 8. The pre-existing noctalia plugins still load (trap 1).
 9. Restart noctalia (or rebuild the config, which restarts it via
    `X-Restart-Triggers`) → the wallpaper does **not** reload. This is the property
