@@ -1,0 +1,8 @@
+{
+  "settings": {
+    "svg": {
+      "label": "Animated SVG",
+      "description": "Path to the CSS-animated SVG to render as the wallpaper. Clear this field to hand the wallpaper back to noctalia and stop the renderer."
+    }
+  }
+}
