@@ -39,21 +39,24 @@ in
       enabled = [ "theta/wl-svg-bg" ];
     };
 
-    # Seed the plugin's stored `svg` setting from our own `cfg.svg`.
+    # Seed the plugin's stored `svg` setting, but ONLY when one was pinned
+    # declaratively — which is the exception, not the default.
     #
-    # plugin.toml declares `svg` with `default = ""`. On first boot
-    # service.luau's activate("start") reads that empty default and takes the
-    # "no SVG selected" branch: it notifies and returns WITHOUT starting the
-    # unit. Nothing else starts it either, since Install.WantedBy is
-    # suppressed above (the plugin owns the lifecycle) — so without this seed
-    # nothing ever renders and the only clue is a transient notification.
+    # With no seed, plugin.toml's `default = ""` makes service.luau take its
+    # "no SVG selected" branch on first boot: it notifies, claims nothing, and
+    # starts nothing. That is the intended empty state, not a failure — the
+    # user picks an SVG from the plugin's settings page and onConfigChanged
+    # starts the renderer.
     #
-    # This does not fight the runtime picker: home-manager makes config.toml
-    # a read-only store symlink, but noctalia persists picker changes to a
-    # separate settings.toml that layers on top, so this is only the
-    # first-boot default. Do not delete this as "redundant" with cfg.svg.
-    programs.noctalia.settings.plugin_settings."theta/wl-svg-bg" = lib.mkIf cfg.enable {
-      svg = "${cfg.svg}";
-    };
+    # Seeding unconditionally would fight the runtime picker. noctalia persists
+    # picker changes to a separate state settings.toml that layers over this
+    # read-only store config.toml, so clearing the field — the supported
+    # off-switch, since onExit side effects are discarded — would be undone by
+    # the next rebuild re-asserting the seed. Keep this gated.
+    programs.noctalia.settings.plugin_settings."theta/wl-svg-bg" =
+      lib.mkIf (cfg.enable && cfg.svg != null)
+        {
+          svg = "${cfg.svg}";
+        };
   };
 }

@@ -14,10 +14,16 @@ in
     enable = lib.mkEnableOption "the wl-svg-bg animated SVG wallpaper";
 
     svg = lib.mkOption {
-      type = lib.types.path;
+      type = lib.types.nullOr lib.types.path;
+      default = null;
       description = ''
-        The CSS-animated SVG to render. Used as the unit's fallback; when the
-        noctalia plugin is active its settings picker overrides this at runtime.
+        An optional CSS-animated SVG to pin declaratively. Only the unit's
+        `Environment=` fallback, which the noctalia plugin's `EnvironmentFile`
+        shadows the moment the user picks an SVG.
+
+        Leave null when the noctalia plugin is active — that is the normal case,
+        and it makes the plugin's settings picker the only source of truth.
+        Required without the plugin, since nothing else can supply an SVG.
       '';
     };
 
@@ -41,6 +47,19 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # Without the plugin nothing else can supply an SVG, and Install.WantedBy
+    # below would start a unit guaranteed to fail on an empty --svg.
+    assertions = [
+      {
+        assertion = cfg.pluginManagesLifecycle || cfg.svg != null;
+        message = ''
+          programs.wl-svg-bg.svg is required unless the noctalia plugin manages
+          the lifecycle. Either set it, or import homeModules.noctalia so the
+          plugin's settings picker can supply the SVG at runtime.
+        '';
+      }
+    ];
+
     systemd.user.services.wl-svg-bg = {
       Unit = {
         Description = "Animated SVG wallpaper (WebKitGTK on a layer-shell surface)";
@@ -53,7 +72,7 @@ in
         # EnvironmentFile the noctalia plugin writes when the user picks an SVG.
         # Verified on this system: EnvironmentFile does win over Environment.
         ExecStart = "${cfg.package}/bin/wl-svg-bg --svg \${WL_SVG_BG_SVG}";
-        Environment = [ "WL_SVG_BG_SVG=${cfg.svg}" ];
+        Environment = lib.optional (cfg.svg != null) "WL_SVG_BG_SVG=${cfg.svg}";
         EnvironmentFile = "-%h/.local/state/wl-svg-bg/env";
         Restart = "on-failure";
       };

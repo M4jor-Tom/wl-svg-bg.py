@@ -7,6 +7,24 @@
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAll = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+
+      # Options a real home-manager module set provides and the hand-rolled
+      # evalModules calls in `checks` would otherwise lack. Note `systemd` is
+      # plain attrs, not attrsOf-anything — cf. the noctalia stub inline below,
+      # which needs the looser type for a different reason.
+      checkStubs = pkgs: [
+        { options.systemd = pkgs.lib.mkOption { type = pkgs.lib.types.attrs; default = { }; }; }
+        {
+          options.wayland.systemd.target =
+            pkgs.lib.mkOption { type = pkgs.lib.types.str; default = "graphical-session.target"; };
+        }
+        {
+          options.assertions = pkgs.lib.mkOption {
+            type = pkgs.lib.types.listOf pkgs.lib.types.unspecified;
+            default = [ ];
+          };
+        }
+      ];
     in
     {
       packages = forAll (
@@ -67,12 +85,7 @@
         home-module =
           let
             evaluated = pkgs.lib.evalModules {
-              modules = [
-                { options.systemd = pkgs.lib.mkOption { type = pkgs.lib.types.attrs; default = { }; }; }
-                {
-                  options.wayland.systemd.target =
-                    pkgs.lib.mkOption { type = pkgs.lib.types.str; default = "graphical-session.target"; };
-                }
+              modules = checkStubs pkgs ++ [
                 (import ./home-module.nix { inherit self; })
                 { programs.wl-svg-bg = { enable = true; svg = "/tmp/wall.svg"; }; }
               ];
@@ -129,12 +142,7 @@
         noctalia-module =
           let
             evaluated = pkgs.lib.evalModules {
-              modules = [
-                { options.systemd = pkgs.lib.mkOption { type = pkgs.lib.types.attrs; default = { }; }; }
-                {
-                  options.wayland.systemd.target =
-                    pkgs.lib.mkOption { type = pkgs.lib.types.str; default = "graphical-session.target"; };
-                }
+              modules = checkStubs pkgs ++ [
                 # Stands in for noctalia's own home-manager module. attrsOf-anything
                 # (not plain attrs, cf. the systemd stub above) because this module
                 # nests an `mkIf` below this option's prefix (settings.plugins) and
@@ -203,6 +211,78 @@
                 *--svg*) ;;
                 *) echo "unit is malformed: ExecStart missing --svg"; exit 1 ;;
               esac
+              touch $out
+            '';
+
+        # The default path once the plugin owns the SVG: nothing pinned in Nix,
+        # so the settings picker is the only source of truth. The old design
+        # could not express this — `svg` was mandatory, so reaching the picker
+        # meant declaring the very thing the picker sets.
+        noctalia-module-no-svg =
+          let
+            common = [
+              { options.programs.noctalia = pkgs.lib.mkOption { type = pkgs.lib.types.attrsOf pkgs.lib.types.anything; default = { }; }; }
+              (import ./noctalia-module.nix { inherit self; })
+              { programs.wl-svg-bg.enable = true; }
+            ];
+            evaluated = pkgs.lib.evalModules {
+              modules = checkStubs pkgs ++ common;
+              specialArgs = {
+                inherit pkgs;
+                lib = pkgs.lib;
+              };
+            };
+            # The home-module guard, exercised on the one configuration it exists
+            # to reject: no plugin to supply an SVG, and none pinned either.
+            unguarded = pkgs.lib.evalModules {
+              modules = checkStubs pkgs ++ [
+                (import ./home-module.nix { inherit self; })
+                { programs.wl-svg-bg.enable = true; }
+              ];
+              specialArgs = {
+                inherit pkgs;
+                lib = pkgs.lib;
+              };
+            };
+            unit = evaluated.config.systemd.user.services.wl-svg-bg;
+          in
+          pkgs.runCommand "check-noctalia-module-no-svg"
+            {
+              pluginSettings = builtins.toJSON (
+                evaluated.config.programs.noctalia.settings.plugin_settings or { }
+              );
+              environment = builtins.toJSON (unit.Service.Environment or [ ]);
+              install = builtins.toJSON (unit.Install or { });
+              enabled = builtins.toJSON evaluated.config.programs.noctalia.settings.plugins.enabled;
+              execStart = unit.Service.ExecStart;
+              guardFires = builtins.toJSON (builtins.any (a: !a.assertion) unguarded.config.assertions);
+            }
+            ''
+              echo "pluginSettings=$pluginSettings"
+              echo "environment=$environment"
+              echo "install=$install"
+              echo "guardFires=$guardFires"
+              case "$pluginSettings" in
+                *theta/wl-svg-bg*)
+                  echo "nothing was pinned, so nothing may be seeded — a seed here fights the picker"; exit 1 ;;
+                *) ;;
+              esac
+              [ "$environment" = "[]" ] || {
+                echo "Environment must be empty without a pinned SVG; got $environment"; exit 1; }
+              case "$install" in
+                *WantedBy*) echo "Install.WantedBy must be absent when the plugin owns the lifecycle"; exit 1 ;;
+                *) ;;
+              esac
+              case "$enabled" in
+                *theta/wl-svg-bg*) ;;
+                *) echo "plugin id must still be enabled without a pinned SVG"; exit 1 ;;
+              esac
+              case "$execStart" in
+                *--svg*) ;;
+                *) echo "unit is malformed: ExecStart missing --svg"; exit 1 ;;
+              esac
+              [ "$guardFires" = "true" ] || {
+                echo "home-module must assert when enabled with no SVG and no plugin"; exit 1; }
               touch $out
             '';
       });
