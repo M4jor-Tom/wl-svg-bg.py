@@ -220,13 +220,12 @@
         # meant declaring the very thing the picker sets.
         noctalia-module-no-svg =
           let
-            common = [
-              { options.programs.noctalia = pkgs.lib.mkOption { type = pkgs.lib.types.attrsOf pkgs.lib.types.anything; default = { }; }; }
-              (import ./noctalia-module.nix { inherit self; })
-              { programs.wl-svg-bg.enable = true; }
-            ];
             evaluated = pkgs.lib.evalModules {
-              modules = checkStubs pkgs ++ common;
+              modules = checkStubs pkgs ++ [
+                { options.programs.noctalia = pkgs.lib.mkOption { type = pkgs.lib.types.attrsOf pkgs.lib.types.anything; default = { }; }; }
+                (import ./noctalia-module.nix { inherit self; })
+                { programs.wl-svg-bg.enable = true; }
+              ];
               specialArgs = {
                 inherit pkgs;
                 lib = pkgs.lib;

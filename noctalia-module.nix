@@ -53,10 +53,8 @@ in
     # read-only store config.toml, so clearing the field — the supported
     # off-switch, since onExit side effects are discarded — would be undone by
     # the next rebuild re-asserting the seed. Keep this gated.
-    programs.noctalia.settings.plugin_settings."theta/wl-svg-bg" =
-      lib.mkIf (cfg.enable && cfg.svg != null)
-        {
-          svg = "${cfg.svg}";
-        };
+    programs.noctalia.settings.plugin_settings."theta/wl-svg-bg" = lib.mkIf (cfg.enable && cfg.svg != null) {
+      svg = "${cfg.svg}";
+    };
   };
 }
