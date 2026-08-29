@@ -7,8 +7,30 @@ referenced from a tiny full-viewport HTML wrapper with object-fit:cover, so it
 fills any resolution without letterboxing.
 """
 import argparse
+import ctypes
 import os
 import sys
+
+# gtk4-layer-shell works by interposing libwayland-client's symbols, so it has
+# to enter the global symbol scope before libwayland does — otherwise GTK
+# silently opens a normal toplevel window instead of a background surface. That
+# is why this sits above the `gi` import, and why RTLD_GLOBAL is load-bearing:
+# measured on this stack, ctypes' default RTLD_LOCAL leaves the symbols with
+# libwayland-client and the interposition never happens.
+#
+# This one call is the whole mechanism, on every platform. A bare soname
+# resolves through the loader's search path, which covers every distro; on
+# NixOS it would not (the store path is on no search path), so flake.nix
+# rewrites the literal below to the absolute store path at install time. That
+# substitution is the only difference between the two, and it is why there is
+# no LD_PRELOAD wrapper any more — one code path, one argument that varies.
+#
+# A failure is normal, not an error: if gtk4-layer-shell is genuinely missing,
+# `gi.require_version` below reports it far more clearly than we could here.
+try:
+    ctypes.CDLL("libgtk4-layer-shell.so.0", mode=ctypes.RTLD_GLOBAL)
+except OSError:
+    pass
 
 import gi
 
@@ -91,7 +113,8 @@ def _on_activate(app, svg_path):
 
 def main():
     parser = argparse.ArgumentParser(description="Live animated-SVG wallpaper for niri.")
-    parser.add_argument("--svg", help="Path to the animated SVG.")
+    parser.add_argument("--svg", help="Path to the animated SVG. "
+                                      "Defaults to $WL_SVG_BG_SVG.")
     parser.add_argument("--self-check", action="store_true",
                         help="Run internal assertions and exit.")
     args = parser.parse_args()
@@ -100,10 +123,14 @@ def main():
         _self_check()
         return
 
-    if not args.svg:
-        parser.error("--svg is required")
+    # The env fallback lets a transient unit carry the path in EnvironmentFile
+    # instead of on the command line, which is what keeps a wallpaper under
+    # ~/Pictures/My Wallpapers/ from being word-split into oblivion.
+    svg = args.svg or os.environ.get("WL_SVG_BG_SVG", "")
+    if not svg:
+        parser.error("--svg is required (or set WL_SVG_BG_SVG)")
 
-    svg_path = os.path.abspath(args.svg)
+    svg_path = os.path.abspath(svg)
     if not os.path.isfile(svg_path):
         print(f"bgsvg-wallpaper: SVG not found: {svg_path}", file=sys.stderr)
         raise SystemExit(1)
