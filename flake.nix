@@ -50,17 +50,10 @@
               runHook preInstall
               install -Dm755 ${./wallpaper.py} $out/bin/wl-svg-bg
               substituteInPlace $out/bin/wl-svg-bg \
-                --replace-fail '#!/usr/bin/env python3' '#!${py}/bin/python3'
+                --replace-fail '#!/usr/bin/env python3' '#!${py}/bin/python3' \
+                --replace-fail '"libgtk4-layer-shell.so.0"' \
+                              '"${pkgs.gtk4-layer-shell}/lib/libgtk4-layer-shell.so"'
               runHook postInstall
-            '';
-            # gtk4-layer-shell must be loaded before libwayland-client or GTK
-            # falls back to a normal toplevel window instead of a layer-shell
-            # surface. PyGObject imports Gtk (which pulls in libwayland) before
-            # Gtk4LayerShell, so force it to load first via LD_PRELOAD.
-            preFixup = ''
-              gappsWrapperArgs+=(
-                --prefix LD_PRELOAD : "${pkgs.gtk4-layer-shell}/lib/libgtk4-layer-shell.so"
-              )
             '';
             meta.mainProgram = "wl-svg-bg";
           };

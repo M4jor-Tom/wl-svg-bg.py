@@ -4,22 +4,26 @@ local ENV = "~/.local/state/wl-svg-bg/env"
 
 -- Stub state, reset per load: `files` is the filesystem readFile/writeFile share,
 -- `exit_code` is what the stubbed runAsync reports back to service.luau.
-local files, exit_code
+local files, exit_code, missing, no_unit
 
 -- Loads service.luau against a fresh stub host. Returns the recorded call log.
--- opts.exitCode seeds the systemctl result; opts.env pre-seeds the env file, as
--- a previous run (or a previous SVG) would have left it.
+-- opts.exitCode seeds the command results; opts.env pre-seeds the env file, as
+-- a previous run (or a previous SVG) would have left it; opts.missing names a
+-- command that is not installed; opts.no_unit fails only `systemctl`, which is
+-- what an install with no declarative unit looks like.
 local function load_service(svg, outputs, opts)
     opts = opts or {}
     files = opts.env and { [ENV] = opts.env } or {}
     exit_code = opts.exitCode or 0
+    missing = opts.missing
+    no_unit = opts.no_unit
 
     local calls = {}
     local function record(...) table.insert(calls, { ... }) end
     noctalia = {
         outputs = function() return outputs end,
         getConfig = function(key) if key == "svg" then return svg end end,
-        commandExists = function() return true end,
+        commandExists = function(cmd) return cmd ~= missing end,
         mkdirAll = function() return true end,
         expandPath = function(p) return p end,
         log = function() end,
@@ -34,7 +38,8 @@ local function load_service(svg, outputs, opts)
         -- that drops it hides every non-zero exit path.
         runAsync = function(cmd, cb)
             record("runAsync", cmd)
-            if cb then cb({ exitCode = exit_code, stdout = "", stderr = "stub", timedOut = false }) end
+            local code = (no_unit and cmd:find("^systemctl") and 1) or exit_code
+            if cb then cb({ exitCode = code, stdout = "", stderr = "stub", timedOut = false }) end
             return true
         end,
         notifyError = function(title, body) record("notifyError", title, body) end,
@@ -183,5 +188,34 @@ LATE[1] = { name = "DP-1" }
 onOutputsChanged()
 assert(find(calls, "setWallpaperEnabled", "DP-1"), "an output appearing after an empty load must be claimed")
 assert(find(calls, "setWallpaperEnabled", "DP-1")[3] == false, "DP-1 claimed with the wrong value")
+
+-- 14. No declarative unit — every install that is not home-manager's. `systemctl
+--     start` fails because nothing wrote wl-svg-bg.service, so the renderer must
+--     come up as a transient unit instead of the plugin giving up. The outputs
+--     stay claimed and the user is not notified: this is the healthy Arch path,
+--     not an error.
+local TRANSIENT = "systemd-run --user --collect --unit=wl-svg-bg.service"
+    .. " -p Restart=on-failure"
+    .. " -p EnvironmentFile=" .. ENV .. " wl-svg-bg"
+calls = load_service("/tmp/wall.svg", TWO, { no_unit = true })
+assert(find(calls, "runAsync", "systemctl --user start wl-svg-bg.service"),
+       "the declarative unit must still be tried first")
+assert(find(calls, "runAsync", TRANSIENT), "must fall back to a transient unit")
+assert(wallpaper(calls, true) == 0, "a working fallback must not release the outputs")
+assert(count(calls, "notifyError") == 0, "a working fallback must not notify")
+
+-- 15. The SVG path must never ride on the command line: it travels in
+--     EnvironmentFile, so a wallpaper under "~/My Wallpapers/" cannot be split.
+for _, c in ipairs(calls) do
+    assert(not (c[1] == "runAsync" and c[2]:find("/tmp/wall.svg", 1, true)),
+           "no spawned command may embed the SVG path: " .. c[2])
+end
+
+-- 16. Renderer genuinely absent: notify once, hand the outputs back, and do not
+--     spawn a transient unit for a binary that is not there.
+calls = load_service("/tmp/wall.svg", TWO, { no_unit = true, missing = "wl-svg-bg" })
+assert(not find(calls, "runAsync", TRANSIENT), "must not spawn a missing binary")
+assert(wallpaper(calls, true) == 2, "a missing renderer must release every output")
+assert(find(calls, "notifyError"), "a missing renderer must be reported")
 
 print("service.luau: all tests passed")

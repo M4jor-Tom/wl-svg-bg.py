@@ -2,7 +2,7 @@
   "settings": {
     "svg": {
       "label": "Animated SVG",
-      "description": "Path to the CSS-animated SVG to render as the wallpaper. Clear this field to hand the wallpaper back to noctalia and stop the renderer."
+      "description": "The CSS-animated SVG to render as the wallpaper. An example ships with this plugin at examples/aurora.svg. Clearing this field is the off-switch: it stops the renderer and hands the wallpaper back to noctalia."
     }
   }
 }
