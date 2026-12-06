@@ -1,0 +1,3 @@
+# service.luau is loaded by tests/test_service.lua under Lua 5.1, so both files
+# are held to that standard library, plus what the noctalia host injects.
+std = "lua51+noctalia"

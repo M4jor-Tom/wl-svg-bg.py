@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# The slow gates. Git runs this before each push, and CI runs this same file,
+# so a push that passes here cannot fail there for a reason of its own.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+# Every tool below comes from the flake's dev shell, which sets this marker.
+[[ -n ${WL_SVG_BG_DEVSHELL-} ]] || exec nix develop --command ".githooks/${0##*/}" "$@"
+
+# First, so a commit made with --no-verify cannot reach the remote unchecked.
+.githooks/pre-commit
+cargo test --locked
+lua noctalia-plugin/tests/test_service.lua
+cargo deny check
+# Builds the package in the sandbox, which is where the link-order tripwire
+# runs, and evaluates both home-manager modules.
+nix flake check

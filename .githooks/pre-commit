@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# The fast gates: every formatter in check mode and every linter. Git runs this
+# before each commit; .githooks/pre-push runs it again, and CI runs that.
+#
+# ponytail: this reads the working tree, not the index, so a partially staged
+# commit can pass on the strength of an unstaged fix. CI's clean checkout
+# catches that; stash the unstaged part here if it ever starts to bite.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+# Every tool below comes from the flake's dev shell, which sets this marker.
+[[ -n ${WL_SVG_BG_DEVSHELL-} ]] || exec nix develop --command ".githooks/${0##*/}" "$@"
+
+tracked() { git ls-files -z -- "$@"; }
+
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+# clippy.toml caps a function; clippy has no lint that caps a file.
+tracked '*.rs' | xargs -0 awk 'FNR == 201 { print FILENAME ": over 200 lines"; over = 1 } END { exit over }'
+tracked '*.toml' | xargs -0 taplo fmt --check
+tracked '*.nix' | xargs -0 nixfmt --check
+statix check
+deadnix --fail
+(cd noctalia-plugin && stylua --check . && selene .)
+tracked '*.json' | xargs -0 -n1 jq empty
+tracked '*.svg' | xargs -0 xmllint --noout
+# The plugin store rejects a thumbnail of any other size.
+file noctalia-plugin/wl-svg-bg/thumbnail.webp | grep -q 960x540
+shellcheck .githooks/*
+actionlint
+typos

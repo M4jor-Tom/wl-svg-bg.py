@@ -1,0 +1,15 @@
+# selene standard library: the globals a noctalia service plugin shares with its
+# host. `noctalia` is the host API; the rest are the hooks the host calls, which
+# service.luau defines as globals and the test harness invokes.
+---
+globals:
+  noctalia:
+    any: true
+  onEnable:
+    any: true
+  onOutputsChanged:
+    any: true
+  onConfigChanged:
+    any: true
+  onExit:
+    any: true
