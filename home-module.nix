@@ -1,7 +1,12 @@
 # home-manager module: runs wl-svg-bg as a systemd user service.
 # noctalia integration lives in noctalia-module.nix, deliberately separate.
 { self }:
-{ config, lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   cfg = config.programs.wl-svg-bg;
 in

@@ -3,9 +3,13 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
-  outputs = { self, nixpkgs }:
+  outputs =
+    { self, nixpkgs }:
     let
-      systems = [ "x86_64-linux" "aarch64-linux" ];
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
       forAll = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
       # Options a real home-manager module set provides and the hand-rolled
@@ -13,10 +17,17 @@
       # plain attrs, not attrsOf-anything — cf. the noctalia stub inline below,
       # which needs the looser type for a different reason.
       checkStubs = pkgs: [
-        { options.systemd = pkgs.lib.mkOption { type = pkgs.lib.types.attrs; default = { }; }; }
         {
-          options.wayland.systemd.target =
-            pkgs.lib.mkOption { type = pkgs.lib.types.str; default = "graphical-session.target"; };
+          options.systemd = pkgs.lib.mkOption {
+            type = pkgs.lib.types.attrs;
+            default = { };
+          };
+        }
+        {
+          options.wayland.systemd.target = pkgs.lib.mkOption {
+            type = pkgs.lib.types.str;
+            default = "graphical-session.target";
+          };
         }
         {
           options.assertions = pkgs.lib.mkOption {
@@ -134,13 +145,18 @@
             evaluated = pkgs.lib.evalModules {
               modules = checkStubs pkgs ++ [
                 (import ./home-module.nix { inherit self; })
-                { programs.wl-svg-bg = { enable = true; svg = "/tmp/wall.svg"; }; }
+                {
+                  programs.wl-svg-bg = {
+                    enable = true;
+                    svg = "/tmp/wall.svg";
+                  };
+                }
               ];
               # `lib` is passed explicitly: plain `lib.evalModules` does not
               # inject it the way NixOS's own evalModules call does.
               specialArgs = {
                 inherit pkgs;
-                lib = pkgs.lib;
+                inherit (pkgs) lib;
               };
             };
             unit = evaluated.config.systemd.user.services.wl-svg-bg;
@@ -198,13 +214,23 @@
                 # noctalia's real `oneOf [ tomlFormat.type str path ]` for `source`,
                 # which is why it cannot catch the key-name defect below — that
                 # coverage gap is known and out of scope here.
-                { options.programs.noctalia = pkgs.lib.mkOption { type = pkgs.lib.types.attrsOf pkgs.lib.types.anything; default = { }; }; }
+                {
+                  options.programs.noctalia = pkgs.lib.mkOption {
+                    type = pkgs.lib.types.attrsOf pkgs.lib.types.anything;
+                    default = { };
+                  };
+                }
                 (import ./noctalia-module.nix { inherit self; })
-                { programs.wl-svg-bg = { enable = true; svg = "/tmp/wall.svg"; }; }
+                {
+                  programs.wl-svg-bg = {
+                    enable = true;
+                    svg = "/tmp/wall.svg";
+                  };
+                }
               ];
               specialArgs = {
                 inherit pkgs;
-                lib = pkgs.lib;
+                inherit (pkgs) lib;
               };
             };
             plugins = evaluated.config.programs.noctalia.settings.plugins;
@@ -212,8 +238,7 @@
             # without it, the plugin's empty `default = ""` means the unit
             # never starts on first boot. Assert it landed, not just that the
             # module evaluated.
-            seededSvg =
-              evaluated.config.programs.noctalia.settings.plugin_settings."theta/wl-svg-bg".svg or "";
+            seededSvg = evaluated.config.programs.noctalia.settings.plugin_settings."theta/wl-svg-bg".svg or "";
             unit = evaluated.config.systemd.user.services.wl-svg-bg;
           in
           pkgs.runCommand "check-noctalia-module"
@@ -269,13 +294,18 @@
           let
             evaluated = pkgs.lib.evalModules {
               modules = checkStubs pkgs ++ [
-                { options.programs.noctalia = pkgs.lib.mkOption { type = pkgs.lib.types.attrsOf pkgs.lib.types.anything; default = { }; }; }
+                {
+                  options.programs.noctalia = pkgs.lib.mkOption {
+                    type = pkgs.lib.types.attrsOf pkgs.lib.types.anything;
+                    default = { };
+                  };
+                }
                 (import ./noctalia-module.nix { inherit self; })
                 { programs.wl-svg-bg.enable = true; }
               ];
               specialArgs = {
                 inherit pkgs;
-                lib = pkgs.lib;
+                inherit (pkgs) lib;
               };
             };
             # The home-module guard, exercised on the one configuration it exists
@@ -287,7 +317,7 @@
               ];
               specialArgs = {
                 inherit pkgs;
-                lib = pkgs.lib;
+                inherit (pkgs) lib;
               };
             };
             unit = evaluated.config.systemd.user.services.wl-svg-bg;

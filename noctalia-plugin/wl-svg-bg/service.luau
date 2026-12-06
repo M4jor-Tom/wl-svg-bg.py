@@ -49,8 +49,10 @@ end
 -- --svg is absent, which is what makes that possible.
 local function runTransient(cause)
     if not noctalia.commandExists(BIN) then
-        noctalia.notifyError(TITLE, BIN .. " is not installed, or not on PATH. "
-            .. "Install it, then pick the SVG again.")
+        noctalia.notifyError(
+            TITLE,
+            BIN .. " is not installed, or not on PATH. " .. "Install it, then pick the SVG again."
+        )
         releaseOutputs()
         return
     end
@@ -61,20 +63,32 @@ local function runTransient(cause)
         -- Restart=on-failure mirrors the declarative unit. Without it a renderer
         -- crash is terminal, and since the outputs are already yielded that
         -- means a black screen until the user touches the settings again.
-        noctalia.runAsync("systemd-run --user --collect --unit=" .. UNIT
-            .. " -p Restart=on-failure"
-            .. " -p EnvironmentFile=" .. noctalia.expandPath(ENV_FILE)
-            .. " " .. BIN, function(result)
-            if result.exitCode ~= 0 then
-                -- Report the declarative unit's failure too. This path is also
-                -- taken when a unit exists but is genuinely broken, and naming
-                -- only the fallback's error would bury the real cause.
-                noctalia.notifyError(TITLE, "Could not start the renderer ("
-                    .. tostring(result.exitCode) .. "): " .. tostring(result.stderr)
-                    .. " — the declared unit first failed with: " .. cause)
-                releaseOutputs()
+        noctalia.runAsync(
+            "systemd-run --user --collect --unit="
+                .. UNIT
+                .. " -p Restart=on-failure"
+                .. " -p EnvironmentFile="
+                .. noctalia.expandPath(ENV_FILE)
+                .. " "
+                .. BIN,
+            function(result)
+                if result.exitCode ~= 0 then
+                    -- Report the declarative unit's failure too. This path is also
+                    -- taken when a unit exists but is genuinely broken, and naming
+                    -- only the fallback's error would bury the real cause.
+                    noctalia.notifyError(
+                        TITLE,
+                        "Could not start the renderer ("
+                            .. tostring(result.exitCode)
+                            .. "): "
+                            .. tostring(result.stderr)
+                            .. " — the declared unit first failed with: "
+                            .. cause
+                    )
+                    releaseOutputs()
+                end
             end
-        end)
+        )
     end)
 end
 
@@ -113,8 +127,15 @@ local function systemctl(verb, detached)
             runTransient(tostring(result.exitCode) .. " " .. tostring(result.stderr))
             return
         end
-        noctalia.notifyError(TITLE, "systemctl " .. verb .. " failed ("
-            .. tostring(result.exitCode) .. "): " .. tostring(result.stderr))
+        noctalia.notifyError(
+            TITLE,
+            "systemctl "
+                .. verb
+                .. " failed ("
+                .. tostring(result.exitCode)
+                .. "): "
+                .. tostring(result.stderr)
+        )
     end)
 end
 
@@ -158,8 +179,11 @@ local function activate()
             -- Naming the bundled file matters: almost nobody owns an animated
             -- SVG, so "choose one" alone sends a first-time user to an empty
             -- file dialog and an uninstall.
-            noctalia.notifyError(TITLE, "No SVG selected. Choose one in the plugin "
-                .. "settings — this plugin ships an example, see its README.")
+            noctalia.notifyError(
+                TITLE,
+                "No SVG selected. Choose one in the plugin "
+                    .. "settings — this plugin ships an example, see its README."
+            )
         end
         return
     end

@@ -1,0 +1,4 @@
+# Matches how service.luau was already written, so formatting it is a small diff.
+indent_type = "Spaces"
+indent_width = 4
+column_width = 100
