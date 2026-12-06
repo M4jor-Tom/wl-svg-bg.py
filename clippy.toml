@@ -1,0 +1,13 @@
+# Complexity caps. Clippy's defaults (25 / 100 / 7 / off) are sized for large
+# codebases; a function here that outgrows these is doing two jobs.
+cognitive-complexity-threshold = 10
+too-many-lines-threshold = 40
+too-many-arguments-threshold = 4
+excessive-nesting-threshold = 3
+
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+
+# Prose names, not identifiers; ".." keeps clippy's own list.
+doc-valid-idents = ["WebKit", ".."]

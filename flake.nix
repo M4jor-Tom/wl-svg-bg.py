@@ -30,30 +30,49 @@
       packages = forAll (
         pkgs:
         let
-          py = pkgs.python3.withPackages (ps: [ ps.pygobject3 ]);
-          wl-svg-bg = pkgs.stdenv.mkDerivation {
+          wl-svg-bg = pkgs.rustPlatform.buildRustPackage {
             pname = "wl-svg-bg";
-            version = "0.1.0";
-            dontUnpack = true;
+            inherit ((pkgs.lib.importTOML ./Cargo.toml).package) version;
+            # Only the crate, so editing a doc or the plugin does not rebuild
+            # the renderer.
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./Cargo.toml
+                ./Cargo.lock
+                ./src
+              ];
+            };
+            cargoLock.lockFile = ./Cargo.lock;
             nativeBuildInputs = [
+              pkgs.pkg-config
               pkgs.wrapGAppsHook4
-              pkgs.gobject-introspection
             ];
             buildInputs = [
-              py
-              pkgs.glib
               pkgs.gtk4
               pkgs.webkitgtk_6_0
               pkgs.gtk4-layer-shell
             ];
-            installPhase = ''
-              runHook preInstall
-              install -Dm755 ${./wallpaper.py} $out/bin/wl-svg-bg
-              substituteInPlace $out/bin/wl-svg-bg \
-                --replace-fail '#!/usr/bin/env python3' '#!${py}/bin/python3' \
-                --replace-fail '"libgtk4-layer-shell.so.0"' \
-                              '"${pkgs.gtk4-layer-shell}/lib/libgtk4-layer-shell.so"'
-              runHook postInstall
+            doInstallCheck = true;
+            # The tripwire for the floating-window bug. gtk4-layer-shell
+            # interposes libwayland-client's symbols, so the loader must reach
+            # it first; if it does not, GTK silently opens a normal toplevel.
+            # This lists the load order the way `ldd` does and fails the build
+            # on the wrong one, which is the check upstream's linking guide
+            # prescribes. It reads the unwrapped binary: the wrapper is a
+            # separate executable that links none of this.
+            installCheckPhase = ''
+              runHook preInstallCheck
+              $out/bin/wl-svg-bg --version
+              LD_TRACE_LOADED_OBJECTS=1 $out/bin/.wl-svg-bg-wrapped | awk '
+                /libgtk4-layer-shell/ { shim = NR }
+                /libwayland-client/ { wayland = NR }
+                END { exit !(shim && wayland && shim < wayland) }
+              ' || {
+                echo "libgtk4-layer-shell must load before libwayland-client"
+                exit 1
+              }
+              runHook postInstallCheck
             '';
             meta.mainProgram = "wl-svg-bg";
           };
@@ -73,7 +92,42 @@
         noctalia = import ./noctalia-module.nix { inherit self; };
       };
 
+      devShells = forAll (pkgs: {
+        default = pkgs.mkShell {
+          inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.wl-svg-bg ];
+          # Everything .githooks/ runs. A tool missing here is a hook that fails.
+          packages = [
+            pkgs.clippy
+            pkgs.rustfmt
+            pkgs.cargo-deny
+            pkgs.taplo
+            pkgs.typos
+            pkgs.nixfmt
+            pkgs.statix
+            pkgs.deadnix
+            pkgs.stylua
+            pkgs.selene
+            pkgs.lua5_1
+            pkgs.shellcheck
+            pkgs.actionlint
+            pkgs.jq
+            pkgs.libxml2
+            pkgs.file
+          ];
+          # The hooks re-enter this shell unless they find this set.
+          env.WL_SVG_BG_DEVSHELL = "1";
+          # Entering the shell once is what installs the hooks.
+          shellHook = ''
+            git config core.hooksPath .githooks 2>/dev/null || true
+          '';
+        };
+      });
+
       checks = forAll (pkgs: {
+        # `nix flake check` only evaluates `packages`; this makes it build the
+        # renderer, which is where its tests and the link-order tripwire run.
+        package = self.packages.${pkgs.stdenv.hostPlatform.system}.wl-svg-bg;
+
         # The unit module alone, with noctalia nowhere in sight.
         home-module =
           let
