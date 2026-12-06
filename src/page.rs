@@ -2,16 +2,16 @@
 
 use std::path::Path;
 
-use gtk::{gio, prelude::*};
+use gtk::{gio, glib, prelude::*};
 
 /// Wrap the SVG at `svg` in a page that fills the viewport with it.
 ///
 /// `object-fit: cover` is what fills any resolution or aspect ratio without
 /// letterboxing; loading the SVG directly would leave bars on a mismatch.
 pub fn html(svg: &Path) -> String {
-    // gio percent-encodes whatever a URI reserves. It leaves `&` alone, which
-    // is legal in a URI but opens a character reference in an HTML attribute.
-    let uri = gio::File::for_path(svg).uri().replace('&', "&amp;");
+    // gio percent-encodes whatever a URI reserves, but a valid URI can still
+    // hold what HTML reads as markup: a bare `&` opens a character reference.
+    let uri = glib::markup_escape_text(&gio::File::for_path(svg).uri());
     format!(
         r#"<!doctype html><meta charset="utf-8">
 <style>

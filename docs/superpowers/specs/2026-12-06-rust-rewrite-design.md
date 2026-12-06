@@ -55,7 +55,7 @@ hold the unit tests; `surface` is the imperative shell and is verified live.
 |---|---|---|
 | CLI and env fallback | `args.svg or os.environ.get(…)`, manual `isfile` | `#[arg(long, env = "WL_SVG_BG_SVG", value_parser = …)]` |
 | Widgets | setter calls | `::builder()` chains |
-| Anchors | a `for` over a tuple | a `const` array of `Edge` |
+| Anchors | a `for` over a tuple | a `for` over an array of `Edge` |
 | Hotplug | set arithmetic inline | `Plan::between(&live, &held)`, applied by `surface` |
 | Lint policy | — | `[lints]` in `Cargo.toml`, thresholds in `clippy.toml` |
 
@@ -88,7 +88,7 @@ The `CDLL` call, `RTLD_GLOBAL`, and the soname substitution are all deleted.
 Still one mechanism; it is now the linker's.
 
 **Tripwire.** `--replace-fail` used to be what failed the build when the
-mechanism drifted. Its replacement is an `installCheckPhase` that lists the
+mechanism drifted. Its replacement is a `postInstall` step that lists the
 binary's load order and fails unless `libgtk4-layer-shell` precedes
 `libwayland-client` — the check the upstream linking guide prescribes, run on
 every build.
@@ -143,7 +143,7 @@ wrapper is the hook.
 
 ### CI
 
-GitHub Actions: check out, install Nix, run `.githooks/pre-push`. The workflow
+GitHub Actions, on every push: check out, install Nix, run `.githooks/pre-push`. The workflow
 contains no check of its own, so the hooks and CI cannot disagree.
 
 ## Packaging

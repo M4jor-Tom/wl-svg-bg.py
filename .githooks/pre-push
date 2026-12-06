@@ -8,6 +8,8 @@ cd "$(git rev-parse --show-toplevel)"
 
 # First, so a commit made with --no-verify cannot reach the remote unchecked.
 .githooks/pre-commit
+# The package build below runs these too, minutes later. Here a failing test
+# stops the push in seconds, and the gate does not hinge on the flake's doCheck.
 cargo test --locked
 lua noctalia-plugin/tests/test_service.lua
 cargo deny check

@@ -15,9 +15,9 @@ use clap::{
 };
 use gtk::{gio, glib, prelude::*};
 
-/// Display an SVG, with its CSS animation running, on the Wayland background layer.
+// `about` and `version` come from Cargo.toml, so --help cannot drift from it.
 #[derive(Parser)]
-#[command(version)]
+#[command(version, about)]
 struct Cli {
     /// Path to the animated SVG.
     // The env fallback lets a transient unit carry the path in EnvironmentFile

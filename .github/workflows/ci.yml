@@ -1,8 +1,8 @@
 name: CI
 
-on:
-  push:
-  pull_request:
+# ponytail: push only, so a branch with an open pull request is not built
+# twice. Add `pull_request` when the first one arrives from a fork.
+on: push
 
 permissions:
   contents: read
@@ -15,6 +15,6 @@ jobs:
       - uses: cachix/install-nix-action@v32
       # The hooks are the checks. pre-push runs pre-commit first, so this one
       # step is everything a contributor's machine runs and nothing it does not.
-      # ponytail: no cache, so every run compiles the GTK bindings twice (dev
-      # shell, then sandbox). Add one when the run time starts to hurt.
+      # ponytail: no cache, so every run compiles the GTK bindings three times
+      # (clippy, tests, sandbox). Add one when the run time starts to hurt.
       - run: .githooks/pre-push

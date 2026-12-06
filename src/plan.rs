@@ -3,7 +3,6 @@
 use std::collections::BTreeSet;
 
 /// The difference between the monitors that exist and the surfaces held.
-#[derive(Debug, PartialEq, Eq)]
 pub struct Plan<K> {
     /// Monitors that have no surface yet.
     pub add: BTreeSet<K>,

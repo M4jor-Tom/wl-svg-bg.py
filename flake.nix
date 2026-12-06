@@ -64,18 +64,16 @@
               pkgs.webkitgtk_6_0
               pkgs.gtk4-layer-shell
             ];
-            doInstallCheck = true;
             # The tripwire for the floating-window bug. gtk4-layer-shell
             # interposes libwayland-client's symbols, so the loader must reach
             # it first; if it does not, GTK silently opens a normal toplevel.
             # This lists the load order the way `ldd` does and fails the build
             # on the wrong one, which is the check upstream's linking guide
-            # prescribes. It reads the unwrapped binary: the wrapper is a
-            # separate executable that links none of this.
-            installCheckPhase = ''
-              runHook preInstallCheck
-              $out/bin/wl-svg-bg --version
-              LD_TRACE_LOADED_OBJECTS=1 $out/bin/.wl-svg-bg-wrapped | awk '
+            # prescribes. It runs in postInstall because the binary is still
+            # the ELF there: fixup then replaces it with a wrapper that links
+            # none of this.
+            postInstall = ''
+              LD_TRACE_LOADED_OBJECTS=1 $out/bin/wl-svg-bg | awk '
                 /libgtk4-layer-shell/ { shim = NR }
                 /libwayland-client/ { wayland = NR }
                 END { exit !(shim && wayland && shim < wayland) }
@@ -83,8 +81,10 @@
                 echo "libgtk4-layer-shell must load before libwayland-client"
                 exit 1
               }
-              runHook postInstallCheck
             '';
+            # The wrapped binary starts at all; `--version` needs no display.
+            doInstallCheck = true;
+            nativeInstallCheckInputs = [ pkgs.versionCheckHook ];
             meta.mainProgram = "wl-svg-bg";
           };
           noctalia-plugin = pkgs.runCommand "wl-svg-bg-noctalia-plugin" { } ''
@@ -127,9 +127,13 @@
           ];
           # The hooks re-enter this shell unless they find this set.
           env.WL_SVG_BG_DEVSHELL = "1";
-          # Entering the shell once is what installs the hooks.
+          # Entering the shell once is what installs the hooks. Guarded,
+          # because `nix develop <this flake>` can be run from another
+          # repository, whose hooks this would otherwise point at nothing.
           shellHook = ''
-            git config core.hooksPath .githooks 2>/dev/null || true
+            if [ -e .githooks/pre-push ]; then
+              git config core.hooksPath .githooks || true
+            fi
           '';
         };
       });
