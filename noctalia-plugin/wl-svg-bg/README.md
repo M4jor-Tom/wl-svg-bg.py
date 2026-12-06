@@ -18,11 +18,12 @@ surface on the affected outputs, so the two never draw over each other.
 ## Requirements
 
 - **`wl-svg-bg`** on `PATH` — the renderer itself, a separate program that this
-  plugin only drives. It is a single Python script from
-  [M4jor-Tom/wl-svg-bg.py](https://github.com/M4jor-Tom/wl-svg-bg.py) and needs
-  PyGObject with the GTK 4, WebKitGTK 6.0 and gtk4-layer-shell typelibs. On
-  Arch that is `python-gobject gtk4 webkitgtk-6.0 gtk4-layer-shell`; a Nix flake
-  and a home-manager module are in the repo.
+  plugin only drives. It is a small Rust program from
+  [M4jor-Tom/wl-svg-bg.py](https://github.com/M4jor-Tom/wl-svg-bg.py) that links
+  GTK 4, WebKitGTK 6.0 and gtk4-layer-shell. On Arch those are
+  `gtk4 webkitgtk-6.0 gtk4-layer-shell`, and
+  `cargo install --locked --git https://github.com/M4jor-Tom/wl-svg-bg.py` builds
+  it; a Nix flake and a home-manager module are in the repo.
 - **`systemd`** — supplies `systemctl` and `systemd-run`, which start and stop
   the renderer's user unit.
 - A compositor with **`wlr-layer-shell`**: niri, sway, Hyprland, labwc, and the

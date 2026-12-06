@@ -45,7 +45,7 @@ end
 --
 -- The SVG path travels in EnvironmentFile, never on the command line, so a
 -- wallpaper under "~/Pictures/My Wallpapers/" survives whatever splitting the
--- host applies to the command string. wallpaper.py reads WL_SVG_BG_SVG when
+-- host applies to the command string. The renderer reads WL_SVG_BG_SVG when
 -- --svg is absent, which is what makes that possible.
 local function runTransient(cause)
     if not noctalia.commandExists(BIN) then
