@@ -129,7 +129,7 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 [[package]]
 name = "bgsvg"
 version = "0.1.0"
-source = "git+https://github.com/M4jor-Tom/wallpaper.studio.svg.git#0bff5386dd0211332fc91d5b215fcc6cfdd5f5e4"
+source = "git+https://github.com/M4jor-Tom/wallpaper.studio.svg.git#c1361b47364a3f1eb436e2699ea4521f4e15e18e"
 dependencies = [
  "askama",
  "pbjson",
@@ -1312,7 +1312,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "wallpaper-studio-ui"
 version = "0.2.0"
-source = "git+https://github.com/M4jor-Tom/wallpaper.studio.ui.git?rev=6610002559203aac1d4100067838c543bacddd97#6610002559203aac1d4100067838c543bacddd97"
+source = "git+https://github.com/M4jor-Tom/wallpaper.studio.ui.git?rev=bdba978385b3c298d6f67accae65ed6a60f28d81#bdba978385b3c298d6f67accae65ed6a60f28d81"
 dependencies = [
  "bgsvg",
  "serde",
