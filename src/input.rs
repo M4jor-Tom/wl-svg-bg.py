@@ -25,9 +25,14 @@ impl Cli {
         if let Some(path) = self.project {
             return preflight(path, |p| project_input(&p));
         }
-        let svg = self
-            .svg
-            .or_else(|| std::env::var_os("WL_SVG_BG_SVG").map(PathBuf::from))
+        if let Some(svg) = self.svg {
+            return preflight(svg, |p| Ok(Input::Svg(p)));
+        }
+        if let Some(path) = std::env::var_os("WL_SVG_BG_INPUT") {
+            return preflight(path.into(), picked_input);
+        }
+        let svg = std::env::var_os("WL_SVG_BG_SVG")
+            .map(PathBuf::from)
             .ok_or_else(|| {
                 Self::command().error(
                     ErrorKind::MissingRequiredArgument,
@@ -35,6 +40,14 @@ impl Cli {
                 )
             })?;
         preflight(svg, |path| Ok(Input::Svg(path)))
+    }
+}
+
+fn picked_input(path: PathBuf) -> io::Result<Input> {
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("svg") => Ok(Input::Svg(path)),
+        Some(ext) if ext.eq_ignore_ascii_case("json") => project_input(&path),
+        _ => Err(io::Error::other("expected .svg or .json")),
     }
 }
 

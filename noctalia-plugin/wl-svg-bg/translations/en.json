@@ -1,8 +1,8 @@
 {
   "settings": {
     "svg": {
-      "label": "Animated SVG",
-      "description": "The CSS-animated SVG to render as the wallpaper. An example ships with this plugin at examples/aurora.svg. Clearing this field is the off-switch: it stops the renderer and hands the wallpaper back to noctalia."
+      "label": "Wallpaper file",
+      "description": "Choose an animated SVG or a saved Patch Bay project (.json). Sensor changes are live; restart the player after saving edits. Clear this field to restore Noctalia’s wallpaper."
     }
   }
 }

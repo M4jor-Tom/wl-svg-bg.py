@@ -73,10 +73,11 @@ in
       };
 
       Service = {
-        # WL_SVG_BG_SVG comes from Environment= below, overridden by the
-        # EnvironmentFile the noctalia plugin writes when the user picks an SVG.
-        # Verified on this system: EnvironmentFile does win over Environment.
-        ExecStart = "${cfg.package}/bin/wl-svg-bg --svg \${WL_SVG_BG_SVG}";
+        # No mode on argv: the picker supplies WL_SVG_BG_INPUT; old configs
+        # and old environment files can still supply WL_SVG_BG_SVG.
+        ExecStart = "${cfg.package}/bin/wl-svg-bg";
+        Type = "notify";
+        RestartPreventExitStatus = "2"; # a rejected selection won't improve on retry
         Environment = lib.optional (cfg.svg != null) "WL_SVG_BG_SVG=${cfg.svg}";
         EnvironmentFile = "-%h/.local/state/wl-svg-bg/env";
         Restart = "on-failure";

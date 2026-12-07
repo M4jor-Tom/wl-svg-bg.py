@@ -179,7 +179,7 @@
               install = builtins.toJSON (unit.Install or { });
               # These two are a cross-component contract with the already-shipped
               # noctalia-plugin/wl-svg-bg/service.luau, which writes
-              # ~/.local/state/wl-svg-bg/env containing WL_SVG_BG_SVG=<path>.
+              # ~/.local/state/wl-svg-bg/env containing the picker input.
               # Nothing else guards them, and a silent drift here means the
               # settings picker appears to work while changing nothing.
               envFile = unit.Service.EnvironmentFile;
@@ -190,14 +190,8 @@
               echo "Install=$install"
               echo "EnvironmentFile=$envFile"
               echo "Environment=$environment"
-              case "$execStart" in
-                *--svg*) ;;
-                *) echo "ExecStart is missing --svg"; exit 1 ;;
-              esac
-              case "$execStart" in
-                *"\''${WL_SVG_BG_SVG}"*) ;;
-                *) echo "ExecStart must expand \''${WL_SVG_BG_SVG}"; exit 1 ;;
-              esac
+              [ "$execStart" = '${evaluated.config.programs.wl-svg-bg.package}/bin/wl-svg-bg' ] || exit 1
+              [ '${unit.Service.Type}' = notify ] && [ '${unit.Service.RestartPreventExitStatus}' = 2 ] || exit 1
               [ "$envFile" = "-%h/.local/state/wl-svg-bg/env" ] || {
                 echo "EnvironmentFile must match the path service.luau writes"; exit 1; }
               case "$environment" in
@@ -291,10 +285,7 @@
                 *WantedBy*) echo "Install.WantedBy must be absent when the plugin owns the lifecycle"; exit 1 ;;
                 *) ;;
               esac
-              case "$execStart" in
-                *--svg*) ;;
-                *) echo "unit is malformed: ExecStart missing --svg"; exit 1 ;;
-              esac
+              case "$execStart" in */bin/wl-svg-bg) ;; *) exit 1 ;; esac
               touch $out
             '';
 
@@ -365,10 +356,7 @@
                 *theta/wl-svg-bg*) ;;
                 *) echo "plugin id must still be enabled without a pinned SVG"; exit 1 ;;
               esac
-              case "$execStart" in
-                *--svg*) ;;
-                *) echo "unit is malformed: ExecStart missing --svg"; exit 1 ;;
-              esac
+              case "$execStart" in */bin/wl-svg-bg) ;; *) exit 1 ;; esac
               [ "$guardFires" = "true" ] || {
                 echo "home-module must assert when enabled with no SVG and no plugin"; exit 1; }
               touch $out

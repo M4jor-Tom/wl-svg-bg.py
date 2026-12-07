@@ -19,7 +19,7 @@ if [[ ${1-} != --inside ]]; then
   probe=$(cargo test --locked --bin wl-svg-bg --no-run --message-format=json | jq -r 'select(.profile.test and .executable) | .executable')
   cargo build --locked
   export HOME="$PATCH_BAY_TEST_DIR/home" XDG_CONFIG_HOME="$PATCH_BAY_TEST_DIR/config" XDG_RUNTIME_DIR="$PATCH_BAY_TEST_DIR/run" XDG_CACHE_HOME="$PATCH_BAY_TEST_DIR/cache" XDG_DATA_HOME="$PATCH_BAY_TEST_DIR/data" XDG_STATE_HOME="$PATCH_BAY_TEST_DIR/state"
-  unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY SWAYSOCK I3SOCK NIRI_SOCKET WL_SVG_BG_SVG
+  unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY SWAYSOCK I3SOCK NIRI_SOCKET WL_SVG_BG_SVG WL_SVG_BG_INPUT NOTIFY_SOCKET
   mkdir -m 700 "$XDG_RUNTIME_DIR" "$HOME"
   dbus-run-session -- bash "$0" --inside "$probe"
   exit
@@ -56,8 +56,32 @@ PY
 project="$XDG_CONFIG_HOME/wallpaper.studio.ui/active.json"
 [[ -s $project ]]
 "$2" --ignored --exact playback::wayland::changes_speed_and_hotplugs --nocapture
+# A private datagram receiver plays systemd's side of Type=notify, for both
+# supported paths and an invalid project. No socket or unit on the user bus.
+python3 - "$project" <<'PY'
+import os, socket, subprocess, sys
+root = os.environ['PATCH_BAY_TEST_DIR']
+for addr, path, valid in [(root+'/notify', sys.argv[1], True),
+                          ('@picker-'+os.path.basename(root), 'noctalia-plugin/wl-svg-bg/examples/aurora.svg', True),
+                          (root+'/invalid', 'tests/unsupported.json', False)]:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
+        receiver.bind('\0'+addr[1:] if addr.startswith('@') else addr)
+        receiver.settimeout(8)
+        with subprocess.Popen(['target/debug/wl-svg-bg'], env={**os.environ,'NOTIFY_SOCKET':addr,'WL_SVG_BG_INPUT':path}) as child:
+            try:
+                if valid:
+                    assert receiver.recv(128) == b'READY=1' and child.poll() is None
+                else:
+                    assert child.wait(timeout=8) == 2
+                    receiver.setblocking(False)
+                    try: receiver.recv(128)
+                    except BlockingIOError: pass
+                    else: raise AssertionError('invalid project claimed readiness')
+            finally:
+                if child.poll() is None: child.terminate()
+PY
 grim "$root/empty.png"
-target/debug/wl-svg-bg --project "$project" >"$root/player.log" 2>&1 & player=$!
+WL_SVG_BG_INPUT="$project" target/debug/wl-svg-bg >"$root/player.log" 2>&1 & player=$!
 painted=false
 for _ in {1..60}; do
   sleep .2; kill -0 "$player"; grim "$root/live.png"
@@ -69,6 +93,6 @@ printf '{"version":2,"size":[640,360],"cables":{},"design":{}}' > "$root/replace
 mv "$root/replacement" "$project"; sleep 2; kill -0 "$player"
 ! grep -q 'unsupported project version' "$root/player.log" || exit 1
 kill "$player"; wait "$player" || :; unset player
-if target/debug/wl-svg-bg --project "$project" 2>"$root/restart.log"; then exit 1; fi
+if WL_SVG_BG_INPUT="$project" target/debug/wl-svg-bg 2>"$root/restart.log"; then exit 1; fi
 grep -q 'unsupported project version' "$root/restart.log"
 echo 'PASS: editor exit, phase continuity, hotplug, standalone player, restart boundary'

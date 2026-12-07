@@ -56,6 +56,14 @@ local function load_service(svg, outputs, opts)
         -- that drops it hides every non-zero exit path.
         runAsync = function(cmd, cb)
             record("runAsync", cmd)
+            if opts.defer and cb then
+                table.insert(opts.defer, cb)
+                return true
+            end
+            if cb and cmd:find(" show ", 1, true) then
+                cb({ exitCode = 0, stdout = no_unit and "not-found\n" or "loaded\n" })
+                return true
+            end
             local code = (no_unit and cmd:find("^systemctl") and 1) or exit_code
             if cb then
                 cb({ exitCode = code, stdout = "", stderr = "stub", timedOut = false })
@@ -106,7 +114,7 @@ local TWO = { { name = "DP-1" }, { name = "HDMI-A-1" } }
 --    and starts (not restarts) the unit.
 local calls = load_service("/tmp/wall.svg", TWO)
 assert(find(calls, "writeFile", ENV), "env file not written")
-assert(find(calls, "writeFile")[3] == "WL_SVG_BG_SVG=/tmp/wall.svg\n", "env body wrong")
+assert(find(calls, "writeFile")[3] == 'WL_SVG_BG_INPUT="/tmp/wall.svg"\n', "env body wrong")
 assert(find(calls, "setWallpaperEnabled", "DP-1")[3] == false, "DP-1 not claimed")
 assert(find(calls, "setWallpaperEnabled", "HDMI-A-1")[3] == false, "HDMI-A-1 not claimed")
 assert(
@@ -157,7 +165,7 @@ onConfigChanged()
 assert(find(calls, "runAsync", "systemctl --user restart wl-svg-bg.service"), "unit not restarted")
 local wrote_b = false
 for _, c in ipairs(calls) do
-    if c[1] == "writeFile" and c[3] == "WL_SVG_BG_SVG=/tmp/b.svg\n" then
+    if c[1] == "writeFile" and c[3] == 'WL_SVG_BG_INPUT="/tmp/b.svg"\n' then
         wrote_b = true
     end
 end
@@ -194,8 +202,9 @@ assert(find(calls, "notifyError"), "must report the missing SVG")
 --    wallpaper instead of leaving a bare compositor background. The outputs are
 --    claimed before systemctl runs, so without this they stay yielded forever.
 calls = load_service("/tmp/wall.svg", TWO, { exitCode = 1 })
-assert(wallpaper(calls, false) == 2, "sanity: both outputs claimed first")
-assert(wallpaper(calls, true) == 2, "a failed start must release every claimed output")
+assert(wallpaper(calls, false) == 0, "a failed start must not claim any output")
+onOutputsChanged()
+assert(wallpaper(calls, false) == 0, "hotplug must not take over after a failed start")
 assert(find(calls, "notifyError"), "a failed start must still notify")
 
 -- 9. A start that succeeds keeps them.
@@ -229,7 +238,7 @@ assert(
 
 -- 12. I1, other half: identical content must NOT restart. This is what keeps a
 --     plain noctalia restart from reloading the wallpaper (verification item 10).
-calls = load_service("/tmp/wall.svg", TWO, { env = "WL_SVG_BG_SVG=/tmp/wall.svg\n" })
+calls = load_service("/tmp/wall.svg", TWO, { env = 'WL_SVG_BG_INPUT="/tmp/wall.svg"\n' })
 assert(
     find(calls, "runAsync", "systemctl --user start wl-svg-bg.service"),
     "an unchanged env file must start, not restart"
@@ -261,10 +270,11 @@ assert(find(calls, "setWallpaperEnabled", "DP-1")[3] == false, "DP-1 claimed wit
 --     stay claimed and the user is not notified: this is the healthy Arch path,
 --     not an error.
 local TRANSIENT = "systemd-run --user --collect --unit=wl-svg-bg.service"
-    .. " -p Restart=on-failure"
+    .. " --service-type=notify -p Restart=on-failure -p RestartPreventExitStatus=2"
     .. " -p EnvironmentFile="
+    .. "'"
     .. ENV
-    .. " wl-svg-bg"
+    .. "' wl-svg-bg"
 calls = load_service("/tmp/wall.svg", TWO, { no_unit = true })
 assert(
     find(calls, "runAsync", "systemctl --user start wl-svg-bg.service"),
@@ -287,7 +297,61 @@ end
 --     spawn a transient unit for a binary that is not there.
 calls = load_service("/tmp/wall.svg", TWO, { no_unit = true, missing = "wl-svg-bg" })
 assert(not find(calls, "runAsync", TRANSIENT), "must not spawn a missing binary")
-assert(wallpaper(calls, true) == 2, "a missing renderer must release every output")
+assert(wallpaper(calls, false) == 0, "a missing renderer must not claim outputs")
 assert(find(calls, "notifyError"), "a missing renderer must be reported")
+
+-- A project and an SVG share both launch paths. File names never enter shell commands.
+for _, transient in ipairs({ false, true }) do
+    local path = '/tmp/My \\"wall".json'
+    calls = load_service(path, TWO, { no_unit = transient })
+    assert(
+        find(calls, "writeFile")[3] == 'WL_SVG_BG_INPUT="/tmp/My \\\\\\"wall\\".json"\n',
+        "systemd path escaping changed"
+    )
+    assert(wallpaper(calls, false) == 2, "valid project should claim both outputs")
+    assert(not transient or find(calls, "runAsync", TRANSIENT), "missing transient launch")
+    for _, c in ipairs(calls) do
+        assert(
+            c[1] ~= "runAsync" or not c[2]:find(path, 1, true),
+            "picker path entered shell command"
+        )
+    end
+end
+
+-- A bad replacement hands already-owned outputs back; a failed declared unit is not missing.
+calls = load_service("/tmp/good.svg", TWO)
+exit_code = 1
+noctalia.getConfig = function()
+    return "/tmp/bad.json"
+end
+onConfigChanged()
+assert(
+    wallpaper(calls, true) == 2 and not find(calls, "runAsync", TRANSIENT),
+    "bad project must restore native wallpaper without replacing the declared unit"
+)
+onOutputsChanged()
+assert(wallpaper(calls, false) == 2, "failed replacement reclaimed a monitor")
+calls = load_service("/tmp/bad.json", TWO, { no_unit = true, exitCode = 1 })
+assert(
+    find(calls, "runAsync", TRANSIENT) and find(calls, "notifyError"),
+    "failed transient start must notify"
+)
+assert(wallpaper(calls, false) == 0, "bad transient project claimed a monitor")
+
+-- Clearing while startup is pending stops it even if no output has yet been claimed.
+local delayed = {}
+calls = load_service("/tmp/active.json", TWO, { defer = delayed })
+onOutputsChanged()
+assert(wallpaper(calls, false) == 0, "startup has not signalled readiness")
+noctalia.getConfig = function()
+    return ""
+end
+onConfigChanged()
+delayed[1]({ exitCode = 0 })
+assert(
+    find(calls, "runAsync", "systemctl --user stop wl-svg-bg.service"),
+    "pending start must be stopped on clear"
+)
+assert(wallpaper(calls, false) == 0, "stale start claimed an output after clear")
 
 print("service.luau: all tests passed")

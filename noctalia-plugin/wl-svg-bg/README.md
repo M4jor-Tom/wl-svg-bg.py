@@ -33,13 +33,13 @@ surface on the affected outputs, so the two never draw over each other.
 ## Usage
 
 1. Install `wl-svg-bg` and enable this plugin.
-2. Open the plugin's settings and set **Animated SVG** to a CSS-animated `.svg`.
-   One ships with the plugin at `examples/aurora.svg` if you do not have one —
-   animated SVGs are rare, so start there.
+2. In **Wallpaper file**, pick an animated `.svg` (try `examples/aurora.svg`) or the Patch Bay project saved by Wallpaper Studio: `~/.config/wallpaper.studio.ui/active.json`. Upgrade the renderer, plugin, and Home Manager unit together for project support.
 3. The wallpaper starts immediately. noctalia stops drawing its own on every
    connected output, and monitors plugged in later are picked up automatically.
 
-**To turn it off, clear the Animated SVG field.** That is the off-switch: it
+Project readings stay live after the editor closes. To pick up edits saved to the same project path, run `systemctl --user restart wl-svg-bg.service`.
+
+**To turn it off, clear the Wallpaper file field.** That is the off-switch: it
 stops the renderer and gives the outputs back to noctalia. Disabling the plugin
 also stops the renderer, but the outputs stay released until noctalia restarts,
 because the host discards side effects issued during teardown — so clearing the
@@ -49,7 +49,7 @@ field is the clean path.
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
-| `svg` | `file` | *(empty)* | Path to the CSS-animated SVG to render. Empty means the plugin claims nothing and starts nothing, which is also how you switch it off. |
+| `svg` | `file` | *(empty)* | Wallpaper file: an animated SVG or saved Patch Bay JSON project. Existing SVG selections are preserved. Empty means the plugin claims nothing and starts nothing, which is also how you switch it off. |
 
 ## Notes
 
@@ -64,9 +64,7 @@ per-element transforms will cost far more.
 **If the renderer dies**, its unit is restarted automatically
 (`Restart=on-failure`). While it is down the outputs stay released, so the
 screen shows the bare compositor background rather than your old wallpaper. If
-it cannot start at all, the plugin hands every output back to noctalia and
-notifies you, so a broken setup fails to your normal wallpaper instead of to
-black.
+a selection cannot start, the plugin reports the failure and leaves Noctalia drawing. Both launch paths wait for renderer readiness before claiming outputs. If a manual `systemctl restart` fails outside the plugin, see `journalctl --user -u wl-svg-bg.service` and clear the picker to restore the native wallpaper.
 
 **Processes spawned.** `systemctl --user start|restart|stop wl-svg-bg.service`,
 and — only when no `wl-svg-bg.service` has been declared, which is every install
@@ -75,7 +73,7 @@ create a transient unit of the same name. The plugin never writes a unit file
 and never runs `daemon-reload`.
 
 **Files written.** One: `~/.local/state/wl-svg-bg/env`, holding
-`WL_SVG_BG_SVG=<the path you picked>`. The renderer reads the SVG path from
+`WL_SVG_BG_INPUT="<the path you picked>"`. The renderer reads the wallpaper path from
 there rather than from a command line, so paths containing spaces survive. The
 plugin compares this file's contents before writing, and only restarts the
 renderer when the path actually changed — which is what keeps a plain

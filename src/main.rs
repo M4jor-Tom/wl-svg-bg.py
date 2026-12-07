@@ -3,6 +3,7 @@ mod input;
 mod page;
 mod plan;
 mod playback;
+mod ready;
 mod surface;
 
 use clap::Parser;
@@ -27,8 +28,13 @@ fn main() -> glib::ExitCode {
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.connect_activate(move |app| {
-        if let Some(source) = input.take() {
-            surface::cover_monitors(app, content(source));
+        let Some(source) = input.take() else {
+            return;
+        };
+        surface::cover_monitors(app, content(source));
+        if let Err(e) = ready::notify() {
+            eprintln!("could not signal service readiness: {e}");
+            app.quit();
         }
     });
     app.run_with_args::<&str>(&[])
