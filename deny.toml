@@ -9,6 +9,10 @@ targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
 [licenses]
 allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "Unicode-3.0"]
 
+[[licenses.exceptions]]
+crate = "foldhash@0.1.5"
+allow = ["Zlib"]
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
