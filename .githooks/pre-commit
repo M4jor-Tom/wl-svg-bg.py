@@ -25,6 +25,6 @@ tracked '*.json' | xargs -0 -n1 jq empty
 tracked '*.svg' | xargs -0 xmllint --noout
 # The plugin store rejects a thumbnail of any other size.
 file noctalia-plugin/wl-svg-bg/thumbnail.webp | grep -q 960x540
-shellcheck .githooks/*
+shellcheck .githooks/* tests/*.sh
 actionlint
 typos

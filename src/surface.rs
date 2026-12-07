@@ -3,16 +3,14 @@
 
 use std::{cell::RefCell, collections::BTreeMap};
 
+use crate::{page::Content, plan::Plan};
 use gtk::{gdk, gio, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use webkit6::prelude::*;
-
-use crate::plan::Plan;
 
 type Surfaces = BTreeMap<String, gtk::ApplicationWindow>;
 
-/// Cover every monitor with `html`, now and after every hotplug.
-pub fn cover_monitors(app: &gtk::Application, html: &str) {
+/// Cover every monitor, now and after every hotplug.
+pub fn cover_monitors(app: &gtk::Application, content: Content) {
     #[expect(
         clippy::expect_used,
         reason = "GTK opens the display before it emits `activate`"
@@ -25,15 +23,20 @@ pub fn cover_monitors(app: &gtk::Application, html: &str) {
     // unplugged. Never released: only a signal ends this process.
     std::mem::forget(app.hold());
 
-    let (app, html, surfaces) = (app.clone(), html.to_owned(), RefCell::default());
+    let (app, surfaces) = (app.clone(), RefCell::default());
     let resync = move |monitors: &gio::ListModel| {
-        sync(&app, monitors, &html, &mut surfaces.borrow_mut());
+        sync(&app, monitors, &content, &mut surfaces.borrow_mut());
     };
     resync(&monitors);
     monitors.connect_items_changed(move |monitors, _, _, _| resync(monitors));
 }
 
-fn sync(app: &gtk::Application, monitors: &gio::ListModel, html: &str, surfaces: &mut Surfaces) {
+fn sync(
+    app: &gtk::Application,
+    monitors: &gio::ListModel,
+    content: &Content,
+    surfaces: &mut Surfaces,
+) {
     let live: BTreeMap<String, gdk::Monitor> = monitors
         .iter::<gdk::Monitor>()
         .flatten()
@@ -59,18 +62,16 @@ fn sync(app: &gtk::Application, monitors: &gio::ListModel, html: &str, surfaces:
     surfaces.extend(
         live.into_iter()
             .filter(|(name, _)| plan.add.contains(name))
-            .map(|(name, monitor)| (name, surface(app, &monitor, html))),
+            .map(|(name, monitor)| (name, surface(app, &monitor, content))),
     );
 }
 
-fn surface(app: &gtk::Application, monitor: &gdk::Monitor, html: &str) -> gtk::ApplicationWindow {
-    // The wrapper is loaded from a string under a `file:` base, and WebKit
-    // treats that as a different origin from the `file:` SVG unless told not to.
-    let settings = webkit6::Settings::builder()
-        .allow_file_access_from_file_urls(true)
-        .build();
-    let view = webkit6::WebView::builder().settings(&settings).build();
-    view.load_html(html, Some("file:///"));
+fn surface(
+    app: &gtk::Application,
+    monitor: &gdk::Monitor,
+    content: &Content,
+) -> gtk::ApplicationWindow {
+    let view = content.view();
 
     let window = gtk::ApplicationWindow::builder()
         .application(app)

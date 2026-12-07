@@ -1,8 +1,41 @@
 //! The document each surface loads: the SVG, stretched over the viewport.
 
-use std::path::Path;
+use crate::playback::Playback;
+use std::{path::Path, rc::Rc};
+use webkit6::prelude::*;
 
-use gtk::{gio, glib, prelude::*};
+pub enum Content {
+    File(String),
+    Project(Rc<Playback>),
+}
+
+impl Content {
+    pub fn view(&self) -> webkit6::WebView {
+        match self {
+            Self::File(html) => {
+                let settings = webkit6::Settings::builder()
+                    .allow_file_access_from_file_urls(true)
+                    .build();
+                let view = webkit6::WebView::builder().settings(&settings).build();
+                view.load_html(html, Some("file:///"));
+                view
+            }
+            Self::Project(playback) => {
+                let view = webkit6::WebView::new();
+                playback.attach(&view);
+                let js = wallpaper_studio_ui::PLAYBACK_JS;
+                // bgsvg emits a viewBox with xMidYMid slice: viewport-sized SVG crops like object-fit:cover.
+                let html = format!(
+                    "<!doctype html><meta charset=utf-8><style>body{{margin:0;background:#000;overflow:hidden}}#stage>svg{{display:block;width:100vw;height:100vh}}</style><div id=stage></div><script>{js}</script>"
+                );
+                view.load_html(&html, None);
+                view
+            }
+        }
+    }
+}
+
+use gtk::{gio, glib};
 
 /// Wrap the SVG at `svg` in a page that fills the viewport with it.
 ///

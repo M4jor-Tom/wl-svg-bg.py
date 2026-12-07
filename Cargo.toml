@@ -9,7 +9,8 @@ repository = "https://github.com/M4jor-Tom/wl-svg-bg.py"
 publish = false
 
 [dependencies]
-clap = { version = "4.6", features = ["derive", "env"] }
+clap = { version = "4.6", features = ["derive"] }
+wallpaper-studio-ui = { git = "https://github.com/M4jor-Tom/wallpaper.studio.ui.git", rev = "79f98655af233a64ebb534b5a90b2b0c4107ae57", default-features = false }
 # v4_10 is not for us: webkit6 0.6 names `gtk::Accessible`, which gtk4 gates
 # behind that feature, without enabling it itself. Drop it once webkit6 does.
 gtk = { package = "gtk4", version = "0.11", features = ["v4_10"] }

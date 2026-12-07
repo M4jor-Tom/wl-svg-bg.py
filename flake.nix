@@ -52,11 +52,19 @@
                 ./Cargo.toml
                 ./Cargo.lock
                 ./src
+                ./tests
               ];
             };
-            cargoLock.lockFile = ./Cargo.lock;
+            cargoLock = {
+              lockFile = ./Cargo.lock;
+              outputHashes = {
+                "wallpaper-studio-ui-0.2.0" = "sha256-wwT70V2439IbSRBfjh/kkNmpZC3jOpmcaK71kQJxXNE=";
+                "bgsvg-0.1.0" = "sha256-BSB1EIAeUS/JGuE3NvfbtwSf43C+SNrdKHgz5Adm/TY=";
+              };
+            };
             nativeBuildInputs = [
               pkgs.pkg-config
+              pkgs.protobuf
               pkgs.wrapGAppsHook4
             ];
             buildInputs = [
